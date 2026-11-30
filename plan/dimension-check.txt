@@ -1,0 +1,44 @@
+Floor  Room                               Drawing says  Lines measure  Diff (in)  Old model  Old off by (in)
+GF     Master bedroom              width  12'-0"        12'-0"         +0.0       12'-0"     +0             
+GF     Master bedroom              depth  16'-0"        16'-0"         +0.0       17'-0"     +12            
+GF     Master toilet               width  8'-0"         8'-0"          +0.0       9'-0"      +12            
+GF     Master toilet               depth  6'-0"         6'-0"          +0.0       6'-0"      +0             
+GF     Master walk-in wardrobe     depth  9'-7½"        9'-7½"         +0.0       11'-0"     +16            
+GF     Sit-out (left side)         width  4'-0"         4'-0"          +0.0       4'-0"      +0             
+GF     Stair top landing           depth  4'-6"         4'-6"          +0.0       -          -              
+GF     Stair well                  width  8'-6"         8'-6"          +0.0       -          -              
+GF     Bedroom 2                   width  11'-6"        11'-6"         +0.0       12'-0"     +6             
+GF     Bedroom 2                   depth  16'-0"        16'-0"         +0.0       17'-0"     +12            
+GF     Bedroom 2 toilet            width  5'-0"         5'-0"          +0.0       6'-0"      +12            
+GF     Bedroom 2 toilet            depth  7'-6"         7'-6"          +0.0       6'-0"      -18            
+GF     Bedroom 2 wardrobe          depth  8'-1½"        8'-1½"         +0.0       11'-0"     +34            
+GF     Small room by the kitchen   depth  5'-0"         5'-0"          +0.0       -          -              
+GF     Kitchen                     width  10'-0"        10'-0"         +0.0       12'-0"     +24            
+GF     Kitchen                     depth  11'-3"        11'-3"         +0.0       17'-6"     +75            
+GF     Dining                      width  10'-0"        10'-0"         +0.0       9'-0"      -12            
+GF     Dining                      depth  13'-7½"       13'-7½"        +0.0       17'-6"     +46            
+GF     Pebble court                depth  5'-0"         5'-0"          +0.0       3'-0"      -24            
+GF     Living                      width  17'-0"        17'-0"         +0.0       17'-0"     +0             
+GF     Living                      depth  16'-7½"       16'-7½"        +0.0       17'-6"     +10            
+GF     Indoor garden               depth  5'-3"         5'-3"          +0.0       5'-5"      +2             
+GF     Parking                     width  11'-6"        11'-6"         +0.0       12'-0"     +6             
+GF     Parking (to the plot line)  depth  18'-11"       18'-11"        +0.1       16'-6"     -29            
+FF     Master bedroom              width  12'-0"        12'-0"         +0.0       12'-0"     +0             
+FF     Master bedroom              depth  16'-0"        16'-0"         +0.0       17'-0"     +12            
+FF     Bedroom 2                   width  11'-6"        11'-6"         +0.0       12'-0"     +6             
+FF     Bedroom 2 toilet            width  5'-0"         5'-0"          +0.0       6'-0"      +12            
+FF     Bedroom 3                   width  15'-0"        15'-0"         +0.0       15'-0"     +0             
+FF     Bedroom 3                   depth  11'-3"        11'-3"         +0.0       12'-6"     +15            
+FF     Bedroom 3 toilet            width  8'-0"         8'-0"          +0.0       8'-0"      +0             
+FF     Bedroom 3 toilet            depth  5'-0"         5'-0"          +0.0       5'-0"      +0             
+FF     Bedroom 3 wardrobe          width  6'-7½"        6'-7½"         +0.0       7'-0"      +4             
+FF     Gym                         width  5'-0"         5'-0"          +0.0       6'-0"      +12            
+FF     Corridor                    depth  5'-3"         5'-3"          +0.0       12'-0"     +81            
+FF     Cubical sitting             width  9'-9"         9'-9"          +0.0       10'-0"     +3             
+FF     Cubical sitting             depth  16'-0"        16'-0"         +0.0       16'-6"     +6             
+FF     Family lounge               width  9'-9"         9'-9"          +0.0       10'-0"     +3             
+FF     Family lounge               depth  11'-7½"       11'-7½"        +0.0       12'-6"     +10            
+FF     Balcony (to the plot line)  width  20'-9"        20'-9"         +0.0       27'-0"     +75            
+FF     Balcony (to the plot line)  depth  8'-6"         8'-6"          +0.0       8'-6"      +0             
+
+worst difference between the lines and the written dimensions: 0.1 in

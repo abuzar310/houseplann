@@ -1,186 +1,228 @@
-// ============================================================================
-// Sri Afsar Residence — 3D architectural model
-// Entry point. Assembles renderer / scene / camera / controls / lighting and
-// the floor geometry, then runs the render loop.
-// Phase 2 = corrected geometry (floor plates + labels). Walls come in Phase 3.
-// ============================================================================
+// Sri Afsar Residence: an interactive 3D model rebuilt from the approved ground- and first-floor plans.
+// The geometry comes from public/plan.json (made by tools/build_plan.py from the architect's vector PDFs).
 import * as THREE from 'three';
-import { CFG } from './config.js';
-import { createRenderer } from './renderer/renderer.js';
-import { createScene } from './scene/scene.js';
-import { createCamera, START_POS, START_TARGET } from './camera/camera.js';
-import { createOrbit } from './controls/orbitControls.js';
-import { createWalkMode } from './controls/walkMode.js';
-// Phase 11 returns a lighting controller with setDayMode/setNightMode/toggle
-import { addLighting } from './lighting/lighting.js';
-import { buildFloorPlates } from './house/rooms/floorPlates.js';
-import { deriveWallEdges } from './house/walls/deriveEdges.js';
-import { buildWalls } from './house/walls/buildWalls.js';
-import { buildDoors } from './house/doors/buildDoors.js';
-import { createDoorController } from './house/doors/doorController.js';
-import { GF_DOORS, FF_DOORS } from './house/doors/doorSchedule.js';
-import { buildWindows } from './house/windows/buildWindows.js';
-import { GF_WINDOWS, FF_WINDOWS } from './house/windows/windowSchedule.js';
-import { buildStaircase } from './house/stairs/staircase.js';
-import { buildRoof } from './house/roof/roof.js';
-import { buildFurniture } from './house/furniture/furniture.js';
-import { buildLandscape } from './house/landscape/landscape.js';
-import { GF_ROOMS, FF_ROOMS } from './house/data/rooms.js';
-import { mergeGroupStatic } from './utils/optimize.js';
-import { initUI } from './ui/ui.js';
-import { buildClickTargets, initInspector } from './house/inspector/inspector.js';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { CSS2DRenderer, CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { makeMaterials, setAnisotropy } from './materials.js';
+import { buildStructure } from './structure.js';
+import { buildFixtures } from './fixtures.js';
+import { buildFurniture } from './furniture.js';
+import { buildEnvironment } from './env.js';
+import { createWalk } from './walk.js';
+import { pointInPoly } from './geom.js';
 
-const renderer = createRenderer();
-const scene = createScene();
-const camera = createCamera();
-const controls = createOrbit(camera, renderer.domElement);
-const lighting = addLighting(scene, renderer);
+const app = document.getElementById('app');
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.95;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+app.appendChild(renderer.domElement);
+setAnisotropy(Math.min(8, renderer.capabilities.getMaxAnisotropy()));
 
-// ---- geometry ----
-const gf = buildFloorPlates(GF_ROOMS, 0);
-const ff = buildFloorPlates(FF_ROOMS, CFG.FF_LEVEL);
+const labelRenderer = new CSS2DRenderer({ element: document.getElementById('labels') });
+labelRenderer.setSize(window.innerWidth, window.innerHeight);
 
-// ---- doors (Phase 4) + windows (Phase 5): explicit, hand-placed openings ----
-const gfDoors = buildDoors(GF_DOORS, 0);
-const ffDoors = buildDoors(FF_DOORS, CFG.FF_LEVEL);
-const gfWins = buildWindows(GF_WINDOWS, 0);
-const ffWins = buildWindows(FF_WINDOWS, CFG.FF_LEVEL);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.3, 900);
+camera.position.set(98, 62, 92);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(32, 9, 20);
+controls.enableDamping = true;
+controls.maxPolarAngle = Math.PI * 0.495;
+controls.minDistance = 6;
+controls.maxDistance = 260;
 
-// ---- walls (Phase 3): exterior 9" / interior 4½", cut around every opening ----
-gf.group.add(buildWalls(deriveWallEdges(GF_ROOMS), 0, [...gfDoors.openings, ...gfWins.openings]));
-ff.group.add(buildWalls(deriveWallEdges(FF_ROOMS), CFG.FF_LEVEL, [...ffDoors.openings, ...ffWins.openings]));
-// ---- staircase (Phase 6): real U-return steps in the X25-34 well, GF→FF ----
-const stair = buildStaircase({ x1: 25, x2: 34, z1: 2, z2: 19, baseY: 0, rise: CFG.FF_LEVEL });
-gf.group.add(stair.group);
+// plan camera: straight down, the front (road) at the bottom like the drawing
+const ortho = new THREE.OrthographicCamera(-40, 40, 25, -25, 0.1, 400);
+ortho.position.set(32, 200, 20);
+ortho.up.set(0, 0, -1);
+ortho.lookAt(32, 0, 20);
 
-// ---- walk mode (Phase 12): first-person with PointerLockControls + collision ----
-const walkMode = createWalkMode(camera, renderer, stair.stepBoxes);
+// soft contact shadows in corners and under furniture (ambient occlusion); off on phones to keep them fast
+const composer = new EffectComposer(renderer);
+const renderPass = new RenderPass(scene, camera);
+const gtao = new GTAOPass(scene, camera, innerWidth, innerHeight);
+gtao.updateGtaoMaterial({ radius: 2.2, distanceExponent: 1.6, thickness: 1.5, scale: 1.0, samples: 16 });
+gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, rings: 2, samples: 16 });
+gtao.blendIntensity = 0.85;
+// glass and water must not throw occlusion
+gtao.overrideVisibility = function () {
+  const cache = this._visibilityCache;
+  this.scene.traverse((o) => { cache.set(o, o.visible); if (o.isPoints || o.isLine || (o.isMesh && o.material?.transparent)) o.visible = false; });
+};
+composer.addPass(renderPass); composer.addPass(gtao); composer.addPass(new OutputPass());
+const coarse = matchMedia('(pointer: coarse)').matches;
 
-// ---- roof (Phase 7): flat RCC + parapet + tank + solar + drains ----
-const roofGroup = buildRoof(FF_ROOMS);
-scene.add(roofGroup);
+const M = makeMaterials();
+const plan = await (await fetch('plan.json')).json();
+const env = buildEnvironment(scene, renderer, M, { onReady: () => document.getElementById('loading').classList.add('done') });
+const { root, floors, colliders } = buildStructure(plan, M);
+buildFixtures(plan, M, floors);
+const furniture = buildFurniture(plan, M, floors);
+scene.add(root);
 
-// ---- furniture (Phase 9): low-poly per-room items ----
-const gfFurniture = buildFurniture(GF_ROOMS, 0);
-const ffFurniture = buildFurniture(FF_ROOMS, CFG.FF_LEVEL);
-gf.group.add(gfFurniture);
-ff.group.add(ffFurniture);
-
-// ---- landscape (Phase 10): boundary wall, gates, driveway, pool deck, garden, trees ----
-const landscapeGroup = buildLandscape();
-scene.add(landscapeGroup);
-
-gf.group.add(gfDoors.group, gfWins.group);
-ff.group.add(ffDoors.group, ffWins.group);
-
-scene.add(gf.group, ff.group);
-
-// ---- room inspector (Phase 14B): invisible click targets for room info ----
-const clickTargets = buildClickTargets();
-scene.add(clickTargets);
-
-// ---- optimisation (Phase 13): merge static geometry to reduce draw calls ----
-// Merge each non-toggleable sub-group individually to preserve independent toggles.
-const gfWalls = gf.group.getObjectByName('walls');
-const ffWalls = ff.group.getObjectByName('walls');
-if (gfWalls) mergeGroupStatic(renderer, gfWalls, 'GF Walls');
-if (ffWalls) mergeGroupStatic(renderer, ffWalls, 'FF Walls');
-mergeGroupStatic(renderer, stair.group, 'Staircase');
-// NOTE: doors are NOT merged — leaves must stay separate to swing open (F key).
-mergeGroupStatic(renderer, gfWins.group, 'GF Windows');
-mergeGroupStatic(renderer, ffWins.group, 'FF Windows');
-mergeGroupStatic(renderer, roofGroup, 'Roof');
-mergeGroupStatic(renderer, landscapeGroup, 'Landscape');
-
-// ---- view/floor state ----
-const state = { floors: 'both', view: '3d', labels: true, roof: true, furniture: true, landscape: true, night: false, walk: false, inspector: true };
-
-// ---- room inspector init ----
-const inspector = initInspector(renderer, scene, camera, clickTargets);
-
-// ---- doors: press F to open/close nearest door ----
-const doorCtrl = createDoorController(camera, [gfDoors.leaves, ffDoors.leaves]);
-const clock = new THREE.Clock();
-
-function applyState() {
-  const showGF = state.floors === 'gf' || state.floors === 'both';
-  const showFF = state.floors === 'ff' || state.floors === 'both';
-  gf.group.visible = showGF;
-  ff.group.visible = showFF;
-  roofGroup.visible = state.roof && showFF;   // roof only makes sense with the first floor
-  gf.labels.forEach((l) => (l.visible = state.labels && showGF));
-  ff.labels.forEach((l) => (l.visible = state.labels && showFF));
-  gfFurniture.visible = state.furniture && showGF;
-  ffFurniture.visible = state.furniture && showFF;
-  landscapeGroup.visible = state.landscape;
-}
-
-function setFloors(mode) { state.floors = mode; applyState(); }
-function toggleLabels(on) { state.labels = on; applyState(); }
-function toggleRoof(on) { state.roof = on; applyState(); }
-function toggleFurniture(on) { state.furniture = on; applyState(); }
-function toggleLandscape(on) { state.landscape = on; applyState(); }
-function toggleNight() {
-  state.night = lighting.toggle();
-  document.querySelector('[data-toggle="night"]')?.classList.toggle('active', state.night);
-}
-
-function toggleWalk() {
-  const wasActive = walkMode.toggle();
-  state.walk = wasActive;
-  // Disable orbit controls while walking
-  controls.enabled = !wasActive;
-  document.querySelector('[data-action="walk"]')?.classList.toggle('active', wasActive);
-}
-
-function setView(mode) {
-  state.view = mode;
-  if (mode === 'plan') {
-    camera.up.set(0, 0, -1);                 // +Z (front) at bottom, like the drawing
-    camera.fov = 16; camera.updateProjectionMatrix();
-    camera.position.set(CFG.PLOT_W / 2, 300, CFG.PLOT_D / 2 + 0.001);
-    controls.target.set(CFG.PLOT_W / 2, 0, CFG.PLOT_D / 2);
-  } else {
-    reset();
+// ---------------------------------------------------------------- room labels
+const labels = { gf: [], ff: [] };
+const fmt = (ft) => { const inch = Math.round(ft * 12 * 2) / 2; const f = Math.floor(inch / 12); const i = inch - f * 12;
+  return `${f}'-${Number.isInteger(i) ? i : `${Math.floor(i)}½`}"`; };
+const named = (k) => {
+  // one label per room name (several faces can share a name, e.g. the living room): the biggest face carries it
+  const best = new Map();
+  for (const r of plan.floors[k].rooms) if (!best.has(r.name) || best.get(r.name).area < r.area) best.set(r.name, r);
+  return [...best.values()];
+};
+for (const k of ['gf', 'ff']) {
+  for (const r of named(k)) {
+    if (['Front yard', 'Kitchen passage'].includes(r.name)) continue;
+    const el = document.createElement('div');
+    el.className = 'lbl';
+    const total = plan.floors[k].rooms.filter((x) => x.name === r.name).reduce((s, x) => s + x.area, 0);
+    el.innerHTML = `<b>${r.name}</b><span>${fmt(r.w)} × ${fmt(r.d)}${r.rect ? '' : ' (L-shape)'}</span>`;
+    const o = new CSS2DObject(el);
+    o.position.set(r.label[0], plan.levels[k] + 0.5, r.label[1]);
+    o.userData.room = r;
+    floors[k].add(o);
+    labels[k].push(o);
   }
-  controls.update();
 }
 
-function reset() {
-  camera.up.set(0, 1, 0);
-  camera.fov = 45; camera.updateProjectionMatrix();
-  camera.position.copy(START_POS);
-  controls.target.copy(START_TARGET);
-  controls.update();
+// ---------------------------------------------------------------- state + UI
+const state = { floor: 'all', view: 'orbit', labels: true, roof: true, furniture: true, night: false, hq: !coarse };
+const walk = createWalk(camera, renderer.domElement, plan, colliders);
+
+// dollhouse cut: when one floor is shown, everything above ~8 ft over that floor is cut away
+const cut = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
+renderer.localClippingEnabled = false;
+for (const m of [M.plaster, M.paint, M.paintWarm, M.stone, M.teak, M.teakClad, M.bathWall, M.coping, M.ceiling, M.white, M.frame])
+  m.side = THREE.DoubleSide;
+
+function apply() {
+  const f = state.floor;
+  const cutY = f === 'gf' ? plan.levels.gf + 7.8 : f === 'ff' ? plan.levels.ff + 7.8 : null;
+  cut.constant = cutY ?? 0;
+  renderer.clippingPlanes = cutY != null && state.view === 'orbit' ? [cut] : [];
+  const walking = state.view === 'walk';
+  floors.gf.visible = true;
+  floors.ff.visible = walking || f !== 'gf';
+  floors.roof.visible = walking || (f === 'all' && state.roof && state.view !== 'plan');
+  for (const k of ['gf', 'ff']) {
+    const show = state.labels && !walking && (state.view === 'plan' ? (f === 'all' ? k === 'ff' : k === f) : (f === 'all' ? false : k === f));
+    labels[k].forEach((o) => { o.visible = show; o.element.style.display = show ? '' : 'none'; });
+  }
+  for (const k of Object.keys(furniture)) furniture[k].visible = state.furniture;
+  document.querySelectorAll('[data-floor]').forEach((b) => b.classList.toggle('on', b.dataset.floor === f));
+  document.querySelectorAll('[data-view]').forEach((b) => b.classList.toggle('on', b.dataset.view === state.view));
+  document.querySelectorAll('[data-toggle]').forEach((b) => b.classList.toggle('on', !!state[b.dataset.toggle]));
+  document.getElementById('walkhelp').hidden = state.view !== 'walk';
+  document.getElementById('pad').hidden = state.view !== 'walk' || !matchMedia('(pointer: coarse)').matches;
 }
 
-initUI({ setFloors, setView, toggleLabels, toggleRoof, toggleFurniture, toggleLandscape, toggleNight, toggleWalk, reset });
-applyState();
+function setFloor(f) {
+  state.floor = f;
+  if (state.view === 'orbit') {
+    const y = f === 'gf' ? 4 : f === 'ff' ? 15 : 9;
+    controls.target.set(32, y, 20);
+  }
+  apply();
+}
 
-// ---- render loop ----
-const fpsEl = document.querySelector('#stats .fps-num');
-let fpsN = 0, fpsT = performance.now();
+function setView(v) {
+  if (state.view === 'walk' && v !== 'walk') walk.exit();
+  state.view = v;
+  if (v === 'plan' && state.floor === 'all') state.floor = 'gf';
+  if (v === 'walk') {
+    if (state.floor === 'all') state.floor = 'gf';
+    walk.enter(state.floor === 'ff' ? 'ff' : 'gf');
+  }
+  controls.enabled = v === 'orbit';
+  resize();
+  apply();
+}
+
+function setNight(on) {
+  state.night = on;
+  env.setNight(on);
+  renderer.toneMappingExposure = on ? 1.1 : 0.95;
+  nightLights.visible = on;
+  M.glass.emissive?.set(on ? 0x332a18 : 0x000000);
+  apply();
+}
+
+// a warm fill so rooms away from the windows are not grey-blue
+const fill = new THREE.AmbientLight(0xffe2c0, 0.18); scene.add(fill);
+
+// warm lights inside for the night view: one per labelled room, plus wall washers outside
+const nightLights = new THREE.Group(); nightLights.visible = false; scene.add(nightLights);
+for (const k of ['gf', 'ff']) for (const r of named(k)) {
+  if (/yard|parking|utility|pool corridor|pool deck/i.test(r.name)) continue;
+  const l = new THREE.PointLight(0xffc98a, 14, 18, 1.6);
+  l.position.set(r.label[0], plan.levels[k] + 8.8, r.label[1]);
+  nightLights.add(l);
+}
+
+document.getElementById('bar').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.floor) setFloor(b.dataset.floor);
+  if (b.dataset.view) setView(b.dataset.view);
+  if (b.dataset.toggle) {
+    const t = b.dataset.toggle;
+    if (t === 'night') setNight(!state.night); else { state[t] = !state[t]; apply(); }
+  }
+});
+
+// click a floor to see the room's size
+const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+const info = document.getElementById('info');
+renderer.domElement.addEventListener('click', (e) => {
+  if (state.view === 'walk') return;
+  ndc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  ray.setFromCamera(ndc, state.view === 'plan' ? ortho : camera);
+  const hit = ray.intersectObjects([floors.gf, floors.ff].filter((g) => g.visible), true)[0];
+  if (!hit) { info.hidden = true; return; }
+  const k = hit.point.y > plan.levels.ff - 0.6 && floors.ff.visible ? 'ff' : 'gf';
+  const r = plan.floors[k].rooms.find((x) => pointInPoly(hit.point.x, hit.point.z, x.poly));
+  if (!r) { info.hidden = true; return; }
+  const total = plan.floors[k].rooms.filter((x) => x.name === r.name).reduce((s, x) => s + x.area, 0);
+  info.innerHTML = `<h3>${r.name}</h3>${k === 'gf' ? 'Ground floor' : 'First floor'}<br>` +
+    `${fmt(r.w)} × ${fmt(r.d)} (inside the walls)<br>about ${Math.round(total)} sq ft<br>` +
+    `<span class="muted">Floor: ${r.finish.replace('_', ' ')} · sizes read from the approved plan</span>`;
+  info.hidden = false;
+});
+
+function resize() {
+  const w = innerWidth, h = innerHeight, a = w / h;
+  renderer.setSize(w, h); labelRenderer.setSize(w, h); composer.setSize(w, h);
+  camera.aspect = a;
+  if (state.view !== 'walk') camera.fov = a < 1 ? Math.min(72, 34 / a) : 40;
+  camera.updateProjectionMatrix();
+  // the plan: road at the bottom on a wide screen; on a tall phone screen turned so the 64 ft side runs down it
+  const portrait = a < 0.9;
+  ortho.up.set(...(portrait ? [1, 0, 0] : [0, 0, -1]));
+  ortho.position.set(32, 200, 20); ortho.lookAt(32, 0, 20);
+  const halfH = portrait ? Math.max(35, 23 / a) : Math.max(23, 35 / a);
+  ortho.left = -halfH * a; ortho.right = halfH * a; ortho.top = halfH; ortho.bottom = -halfH;
+  ortho.updateProjectionMatrix();
+}
+addEventListener('resize', resize);
+resize();
+apply();
+
+const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.05);
-  doorCtrl.update(dt);
-  if (walkMode.isActive) walkMode.update();
-  else controls.update();
-  renderer.render(scene, camera);
-
-  fpsN++;                                   // FPS badge (updated ~2x/s)
-  const now = performance.now();
-  if (now - fpsT >= 500) {
-    if (fpsEl) fpsEl.textContent = Math.round((fpsN * 1000) / (now - fpsT));
-    fpsN = 0; fpsT = now;
-  }
+  if (M.water.normalMap) M.water.normalMap.offset.x += dt * 0.01, M.water.normalMap.offset.y += dt * 0.006;
+  if (state.view === 'walk') walk.update(dt); else if (state.view === 'orbit') controls.update();
+  const cam = state.view === 'plan' ? ortho : camera;
+  if (state.hq && cam === camera) composer.render(); else renderer.render(scene, cam);
+  labelRenderer.render(scene, cam);
 });
 
-window.addEventListener('resize', () => {
-  camera.aspect = window.innerWidth / window.innerHeight;
-  camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight);
-});
-
-// Debug/inspection hook (harmless; lets tooling drive the view + capture frames)
-window.__app = { renderer, scene, camera, controls, state, setFloors, setView, toggleLabels, toggleRoof, toggleFurniture, toggleLandscape, toggleNight, toggleWalk, walkMode, lighting, inspector, reset,
-  stairSteps: stair.stepBoxes };
+window.__app = { THREE, scene, camera, ortho, controls, renderer, plan, floors, state, setFloor, setView, setNight, apply, env, M, walk };

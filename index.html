@@ -1,61 +1,41 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Sri Afsar Residence — 3D Architectural Model</title>
-  <link rel="stylesheet" href="./src/ui/ui.css" />
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+  <title>Afsar Residence 3D</title>
+  <link rel="stylesheet" href="./src/ui.css" />
 </head>
 <body>
   <div id="app"></div>
-
-  <!-- Pointer-lock blocker overlay (shown during walk mode) -->
-  <div id="blocker" style="display:none;position:fixed;inset:0;z-index:20;background:rgba(0,0,0,0.35);cursor:crosshair;">
-    <div id="instructions" style="position:absolute;bottom:30px;left:50%;transform:translateX(-50%);color:#fff;font-family:system-ui;font-size:13px;letter-spacing:.1em;text-align:center;background:rgba(0,0,0,0.5);padding:10px 20px;border-radius:8px;">
-      <b>Drag mouse to look</b> · WASD move · Shift run · Space jump · <b>double-tap Space = fly</b> · in fly: Space up / Shift down · Esc/Walk to exit
+  <div id="labels"></div>
+  <header id="title">
+    <div class="t1">Sri Afsar Residence</div>
+    <div class="t2">Chitradurga · G+1 · 64 × 40 ft plot · from the approved plans</div>
+  </header>
+  <nav id="bar">
+    <div class="grp" data-grp="floor">
+      <button data-floor="gf">Ground</button>
+      <button data-floor="ff">First</button>
+      <button data-floor="all" class="on">Whole house</button>
     </div>
-  </div>
-
-  <!-- Stats badge -->
-  <div id="stats"><span class="fps-num">–</span> fps</div>
-
-  <!-- UI overlay (populated/handled by src/ui/ui.js) -->
-  <div id="ui">
-    <h1>Sri Afsar Residence</h1>
-    <p class="sub">G+1 · Chitradurga</p>
-    <div class="group">
-      <div class="group-label">Floors</div>
-      <div class="row">
-        <button data-floors="gf">Ground</button>
-        <button data-floors="ff">First</button>
-        <button data-floors="both" class="active">Both</button>
-      </div>
+    <div class="grp" data-grp="view">
+      <button data-view="orbit" class="on">3D</button>
+      <button data-view="plan">Plan</button>
+      <button data-view="walk">Walk</button>
     </div>
-    <div class="group">
-      <div class="group-label">View</div>
-      <div class="row">
-        <button data-view="3d" class="active">3D</button>
-        <button data-view="plan">Plan</button>
-        <button data-action="walk">Walk</button>
-      </div>
-      <div class="row" style="margin-top:6px">
-        <button data-toggle="labels" class="active">Labels</button>
-        <button data-toggle="roof" class="active">Roof</button>
-        <button data-toggle="furniture" class="active">Furniture</button>
-        <button data-toggle="landscape" class="active">Landscape</button>
-      </div>
+    <div class="grp">
+      <button data-toggle="labels" class="on">Labels</button>
+      <button data-toggle="roof" class="on">Roof</button>
+      <button data-toggle="furniture" class="on">Furniture</button>
+      <button data-toggle="night">Night</button>
+      <button data-toggle="hq" title="Soft shadows in corners: nicer, but slower on a phone">HD</button>
     </div>
-    <div class="group">
-      <div class="group-label">Lighting</div>
-      <div class="row">
-        <button data-toggle="night">Night Mode</button>
-        <button data-action="reset">Reset</button>
-      </div>
-    </div>
-    <div class="hint">Click room to inspect · Drag = orbit · Wheel = zoom · <b>F</b> = open/close nearest door · <b>H</b> = hide panel</div>
-  </div>
-  <div id="ui-toggle" title="Show panel (H)">☰</div>
-
+  </nav>
+  <div id="info" hidden></div>
+  <div id="walkhelp" hidden>Drag to look · W A S D / arrows to walk · on a phone, use the pad</div>
+  <div id="pad" hidden><div id="stick"></div></div>
+  <div id="loading">Loading the house…</div>
   <script type="module" src="./src/main.js"></script>
 </body>
 </html>

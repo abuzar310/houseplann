@@ -5,6 +5,6 @@ export default defineConfig({
   base: './',
   build: {
     outDir: 'dist',
-    target: 'es2020',
+    target: 'es2022',
   },
 });
