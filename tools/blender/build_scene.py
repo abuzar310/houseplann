@@ -37,6 +37,13 @@ FT = 0.3048
 R = math.pi / 2
 
 
+def hexc(h):
+    """sRGB hex -> linear RGB tuple (Blender colour inputs are scene-linear)"""
+    h = h.lstrip("#")
+    c = [int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+    return tuple(((v + 0.055) / 1.055) ** 2.4 if v > 0.04045 else v / 12.92 for v in c)
+
+
 def V(x, y, z):
     """plan feet (x north, y up, z east) -> Blender metres (X east, Y north, Z up)"""
     return Vector((z * FT, x * FT, y * FT))
@@ -104,7 +111,8 @@ class Mats:
         return mp
 
     def pbr(self, name, folder, size, tint=(1, 1, 1), rough=None, rough_mult=1.0, normal=1.0, rot=0.0, ao=0.6,
-            aspect=1.0, base=None, coat=0.0, sheen=0.0, maps=("diff", "nor", "arm"), spec=0.5):
+            aspect=1.0, base=None, coat=0.0, sheen=0.0, maps=("diff", "nor", "arm"), spec=0.5, remap=None,
+            diff_file="diff.jpg"):
         """A Poly Haven set (diff, nor (OpenGL), arm = AO/roughness/metal) mapped in metres on the mesh's UVs."""
         folder = Path(folder)
         m, nt, b = self.principled(name)
@@ -112,10 +120,22 @@ class Mats:
         L = nt.links.new
         if "diff" in maps and base is None:
             d = nt.nodes.new("ShaderNodeTexImage")
-            d.image = self.image(folder / "diff.jpg")
+            d.image = self.image(folder / diff_file)
             L(mp.outputs[0], d.inputs[0])
             col = d.outputs["Color"]
-            if tint != (1, 1, 1):
+            if remap:
+                # the map's own light and dark, re-coloured between two brief colours (keeps the texture's detail)
+                bw = nt.nodes.new("ShaderNodeRGBToBW")
+                L(col, bw.inputs[0])
+                ramp = nt.nodes.new("ShaderNodeValToRGB")
+                lo, hi, p0, p1 = remap
+                ramp.color_ramp.elements[0].position = p0
+                ramp.color_ramp.elements[0].color = (*hexc(lo), 1)
+                ramp.color_ramp.elements[1].position = p1
+                ramp.color_ramp.elements[1].color = (*hexc(hi), 1)
+                L(bw.outputs[0], ramp.inputs[0])
+                col = ramp.outputs[0]
+            elif tint != (1, 1, 1):
                 mix = nt.nodes.new("ShaderNodeMix")
                 mix.data_type = "RGBA"
                 mix.blend_type = "MULTIPLY"
@@ -183,52 +203,31 @@ class Mats:
                         maps=("nor",))
 
     # ---- walls
-    def make_plaster(self):    # inside walls: warm greige (owner's choice)
-        return self.plaster_like("plaster greige", (0.69, 0.62, 0.54), rough=0.92, normal=0.12)
+    def make_plaster(self):    # inside walls: warm white (reference brief)
+        return self.plaster_like("plaster warm white", hexc("#E6DFD2"), rough=0.92, normal=0.12)
 
-    def make_paint(self):      # outside paint, warm white
-        return self.plaster_like("paint (outside)", (0.84, 0.81, 0.76), rough=0.85, normal=0.3)
+    def make_paint(self):      # outside: warm-white textured paint
+        return self.plaster_like("paint (outside)", hexc("#E8E1D4"), rough=0.88, normal=0.45, size=1.2)
 
     def make_paintWarm(self):
-        return self.plaster_like("paint warm grey", (0.6, 0.56, 0.5), rough=0.85, normal=0.3)
+        return self.plaster_like("paint warm grey", hexc("#B9AE9C"), rough=0.88, normal=0.45, size=1.2)
 
     def make_ceiling(self):
-        return self.plaster_like("ceiling", (0.86, 0.84, 0.8), rough=0.95, normal=0.05)
+        return self.plaster_like("ceiling", hexc("#F2EEE6"), rough=0.95, normal=0.05)
 
-    def make_stone(self):
-        return self.pbr("stone cladding", self.T("castle_wall_slates"), 1.4, tint=(1.0, 0.93, 0.85), normal=1.3)
+    def make_stone(self):      # dry-stack ledgestone, warm grey-brown
+        return self.pbr("stone cladding", self.T("castle_wall_slates"), 1.3, normal=1.6,
+                        remap=("#4E463C", "#C4B69E", 0.04, 0.42), ao=0.8)
 
     def make_plinth(self):
-        return self.pbr("plinth stone", self.T("castle_wall_slates"), 1.0, tint=(0.62, 0.6, 0.57), normal=1.3)
+        return self.pbr("plinth stone", self.T("castle_wall_slates"), 1.0, normal=1.4,
+                        remap=("#3A3631", "#8C8478", 0.04, 0.42))
 
     def teak_mat(self, name, rot):
-        # the yard's teak face (1024 x 405 px), oiled: deeper, warmer, a soft sheen
-        img = self.T("teak") / "teak-face.jpg"
-        m, nt, b = self.principled(name, rough=0.42)
-        mp = self.mapping(nt, 1.6, rot, aspect=405 / 1024)
-        d = nt.nodes.new("ShaderNodeTexImage")
-        d.image = self.image(img)
-        nt.links.new(mp.outputs[0], d.inputs[0])
-        hsv = nt.nodes.new("ShaderNodeHueSaturation")
-        hsv.inputs["Saturation"].default_value = 1.25
-        hsv.inputs["Value"].default_value = 1.0
-        nt.links.new(d.outputs[0], hsv.inputs["Color"])
-        mix = nt.nodes.new("ShaderNodeMix")
-        mix.data_type = "RGBA"
-        mix.blend_type = "MULTIPLY"
-        mix.inputs[0].default_value = 1.0
-        nt.links.new(hsv.outputs[0], self.sock(mix, "A", "RGBA"))
-        self.sock(mix, "B", "RGBA").default_value = (0.62, 0.40, 0.22, 1)
-        nt.links.new(self.sock(mix, "Result", "RGBA", out=True), b.inputs["Base Color"])
-        bump = nt.nodes.new("ShaderNodeBump")
-        bump.inputs["Strength"].default_value = 0.08
-        bw = nt.nodes.new("ShaderNodeRGBToBW")
-        nt.links.new(d.outputs[0], bw.inputs[0])
-        nt.links.new(bw.outputs[0], bump.inputs["Height"])
-        nt.links.new(bump.outputs[0], b.inputs["Normal"])
-        b.inputs["Coat Weight"].default_value = 0.25
-        b.inputs["Coat Roughness"].default_value = 0.25
-        return m
+        """the yard's teak face photo (1024 x 405 px) at real size: a board about 0.28 m wide, 0.7 m of grain per
+        repeat, re-coloured to oiled golden-brown heartwood (#9A6A3E), satin"""
+        return self.pbr(name, self.T("teak"), 0.7, rot=rot, aspect=405 / 1024, rough=0.48, normal=0, maps=("diff",),
+                        remap=("#5E3A1E", "#C39466", 0.18, 0.74), diff_file="teak-face.jpg", coat=0.15)
 
     def make_teak(self):
         return self.teak_mat("teak", 0.0)
@@ -249,9 +248,9 @@ class Mats:
     def make_woodWarm(self):
         return self.pbr("warm wood floor", self.T("laminate_floor_03"), 1.8, rough_mult=0.8)
 
-    def make_marble(self):     # large-format warm limestone, honed
-        return self.pbr("limestone floor", self.T("marble_01"), 3.4, tint=(1.0, 0.97, 0.93), rough=0.32,
-                        normal=0.5, ao=0.4)
+    def make_marble(self):     # large-format honed beige stone (#D8CCBA), soft reflections
+        return self.pbr("stone floor", self.T("marble_01"), 3.4, rough=0.3, normal=0.4, ao=0.3,
+                        remap=("#B5A790", "#E6DCCB", 0.27, 0.44))
 
     def make_granite(self):
         return self.pbr("granite", self.T("granite_tile"), 1.2, tint=(0.75, 0.72, 0.7), rough_mult=0.6)
@@ -376,41 +375,42 @@ class Mats:
         return self.principled("clay pot", (0.36, 0.22, 0.15), 0.8)[0]
 
     # ---- styling materials
-    def make_sofa(self):
-        return self.cloth("sofa boucle", (0.52, 0.47, 0.4), folder="cotton_jersey", size=0.35, normal=0.8, sheen=0.6)
+    def make_sofa(self):       # oatmeal boucle #CFC3B0
+        return self.cloth("sofa boucle", hexc("#C9BCA8"), folder="curly_teddy_natural", size=0.22, normal=0.9, sheen=0.5,
+                          rough=0.95)
 
-    def make_rug(self):
-        return self.cloth("rug wool", (0.5, 0.45, 0.37), folder="poly_wool_herringbone", size=0.6, normal=1.0,
-                           sheen=0.4, rough=0.95)
+    def make_rug(self):        # wool rug #DDD3BE
+        return self.cloth("rug wool", hexc("#D6CCB6"), folder="poly_wool_herringbone", size=0.5, normal=1.2,
+                          sheen=0.4, rough=0.97)
 
-    def make_velvetOchre(self):
-        return self.cloth("velvet ochre", (0.42, 0.2, 0.05), folder="velour_velvet", size=0.4, normal=0.5, sheen=1.0,
-                           rough=0.7)
+    def make_velvetOchre(self):    # cognac accent
+        return self.cloth("velvet cognac", hexc("#8A4B2A"), folder="velour_velvet", size=0.4, normal=0.5, sheen=0.8,
+                          rough=0.7)
 
     def make_velvetOlive(self):
-        return self.cloth("velvet olive", (0.17, 0.18, 0.09), folder="velour_velvet", size=0.4, normal=0.5,
-                           sheen=1.0, rough=0.7)
+        return self.cloth("velvet olive", hexc("#5E6A45"), folder="velour_velvet", size=0.4, normal=0.5,
+                          sheen=0.8, rough=0.7)
 
     def make_teddy(self):
-        return self.cloth("boucle cream", (0.75, 0.71, 0.63), folder="curly_teddy_natural", size=0.25, normal=1.2,
-                           sheen=0.6, rough=0.95)
+        return self.cloth("boucle cream", hexc("#E2D9C8"), folder="curly_teddy_natural", size=0.2, normal=1.2,
+                          sheen=0.6, rough=0.95)
 
     def make_knit(self):
-        return self.cloth("knit throw", (0.66, 0.61, 0.53), folder="waffle_pique_cotton", size=0.25, normal=1.4,
-                           sheen=0.4, rough=0.95)
+        return self.cloth("knit throw", hexc("#B7A68C"), folder="waffle_pique_cotton", size=0.2, normal=1.4,
+                          sheen=0.4, rough=0.95)
 
-    def make_drape(self):
-        return self.cloth("drapes taupe", (0.2, 0.16, 0.12), folder="rough_linen", size=0.5, normal=0.7, sheen=0.5,
-                           rough=0.9)
+    def make_drape(self):      # taupe linen #6B5A48
+        return self.cloth("drapes taupe", hexc("#6B5A48"), folder="rough_linen", size=0.5, normal=0.7, sheen=0.5,
+                          rough=0.9)
 
     def make_sheer(self):
         """Sheer white voile: translucent, partly see-through; lets light through to the room."""
         m, nt, out = self.new("sheer voile")
         L = nt.links.new
         tl = nt.nodes.new("ShaderNodeBsdfTranslucent")
-        tl.inputs[0].default_value = (0.92, 0.9, 0.86, 1)
+        tl.inputs[0].default_value = (*hexc("#E9E1D3"), 1)
         df = nt.nodes.new("ShaderNodeBsdfDiffuse")
-        df.inputs[0].default_value = (0.85, 0.83, 0.8, 1)
+        df.inputs[0].default_value = (*hexc("#E9E1D3"), 1)
         tr = nt.nodes.new("ShaderNodeBsdfTransparent")
         m1 = nt.nodes.new("ShaderNodeMixShader")
         m1.inputs[0].default_value = 0.45
@@ -459,8 +459,9 @@ class Mats:
         b.inputs["Coat Roughness"].default_value = 0.05
         return m
 
-    def make_travertine(self):
-        return self.pbr("travertine", self.T("marble_01"), 1.2, tint=(0.95, 0.9, 0.82), rough=0.4, normal=1.0)
+    def make_travertine(self):     # honed grey-beige stone #8E887A
+        return self.pbr("honed stone", self.T("marble_01"), 1.2, rough=0.42, normal=0.8,
+                        remap=("#7A7366", "#A49D8E", 0.27, 0.44))
 
     def make_screen(self):
         return self.principled("tv screen", (0.004, 0.004, 0.005), 0.08, **{"Coat Weight": 1.0,
