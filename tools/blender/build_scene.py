@@ -102,12 +102,15 @@ class Mats:
         return m, nt, b
 
     def mapping(self, nt, size, rot=0.0, aspect=1.0, offset=(0, 0)):
+        """UVs (metres) turned by rot, then scaled so one texture repeat is size x size*aspect metres"""
         tc = nt.nodes.new("ShaderNodeTexCoord")
+        r = nt.nodes.new("ShaderNodeMapping")
+        r.inputs["Rotation"].default_value = (0, 0, rot)
         mp = nt.nodes.new("ShaderNodeMapping")
         mp.inputs["Scale"].default_value = (1 / size, 1 / (size * aspect), 1)
-        mp.inputs["Rotation"].default_value = (0, 0, rot)
         mp.inputs["Location"].default_value = (offset[0], offset[1], 0)
-        nt.links.new(tc.outputs["UV"], mp.inputs["Vector"])
+        nt.links.new(tc.outputs["UV"], r.inputs["Vector"])
+        nt.links.new(r.outputs[0], mp.inputs["Vector"])
         return mp
 
     def pbr(self, name, folder, size, tint=(1, 1, 1), rough=None, rough_mult=1.0, normal=1.0, rot=0.0, ao=0.6,
@@ -226,8 +229,8 @@ class Mats:
     def teak_mat(self, name, rot):
         """the yard's teak face photo (1024 x 405 px) at real size: a board about 0.28 m wide, 0.7 m of grain per
         repeat, re-coloured to oiled golden-brown heartwood (#9A6A3E), satin"""
-        return self.pbr(name, self.T("teak"), 0.7, rot=rot, aspect=405 / 1024, rough=0.48, normal=0, maps=("diff",),
-                        remap=("#5E3A1E", "#C39466", 0.18, 0.74), diff_file="teak-face.jpg", coat=0.15)
+        return self.pbr(name, self.T("teak"), 0.7, rot=rot, aspect=405 / 1024, rough=0.5, normal=0, maps=("diff",),
+                        remap=("#553620", "#AD845C", 0.18, 0.74), diff_file="teak-face.jpg", coat=0.04)
 
     def make_teak(self):
         return self.teak_mat("teak", 0.0)
@@ -235,8 +238,8 @@ class Mats:
     def make_teakClad(self):   # grain up the wall
         return self.teak_mat("teak vertical", R)
 
-    def make_coping(self):
-        return self.principled("coping", (0.06, 0.055, 0.05), 0.6)[0]
+    def make_coping(self):     # light concrete coping on wall tops
+        return self.principled("coping", hexc("#BDB4A6"), 0.75)[0]
 
     def make_bathWall(self):
         return self.pbr("bathroom wall tiles", self.T("floor_tiles_09"), 0.9, tint=(0.95, 0.94, 0.92))
@@ -424,40 +427,9 @@ class Mats:
         return m
 
     def make_marbleWarm(self):
-        """Warm grey marble slab (procedural veins) for the TV wall."""
-        m, nt, b = self.principled("marble warm grey", rough=0.18)
-        L = nt.links.new
-        tc = nt.nodes.new("ShaderNodeTexCoord")
-        mp = nt.nodes.new("ShaderNodeMapping")
-        mp.inputs["Scale"].default_value = (0.9, 0.9, 0.9)
-        L(tc.outputs["Object"], mp.inputs[0])
-        wave = nt.nodes.new("ShaderNodeTexWave")
-        wave.inputs["Scale"].default_value = 0.9
-        wave.inputs["Distortion"].default_value = 14.0
-        wave.inputs["Detail"].default_value = 6.0
-        wave.inputs["Detail Scale"].default_value = 1.6
-        L(mp.outputs[0], wave.inputs["Vector"])
-        ramp = nt.nodes.new("ShaderNodeValToRGB")
-        ramp.color_ramp.elements[0].position = 0.0
-        ramp.color_ramp.elements[0].color = (0.36, 0.33, 0.3, 1)
-        ramp.color_ramp.elements[1].position = 0.12
-        ramp.color_ramp.elements[1].color = (0.52, 0.49, 0.45, 1)
-        e = ramp.color_ramp.elements.new(0.6)
-        e.color = (0.58, 0.55, 0.5, 1)
-        L(wave.outputs["Fac"], ramp.inputs[0])
-        nz = nt.nodes.new("ShaderNodeTexNoise")
-        nz.inputs["Scale"].default_value = 3.0
-        L(mp.outputs[0], nz.inputs["Vector"])
-        mix = nt.nodes.new("ShaderNodeMix")
-        mix.data_type = "RGBA"
-        mix.blend_type = "OVERLAY"
-        mix.inputs[0].default_value = 0.25
-        L(ramp.outputs[0], self.sock(mix, "A", "RGBA"))
-        L(nz.outputs["Color"], self.sock(mix, "B", "RGBA"))
-        L(self.sock(mix, "Result", "RGBA", out=True), b.inputs["Base Color"])
-        b.inputs["Coat Weight"].default_value = 0.3
-        b.inputs["Coat Roughness"].default_value = 0.05
-        return m
+        """warm grey honed stone slabs for the TV wall (the limestone photo, re-coloured, large format)"""
+        return self.pbr("stone warm grey", self.T("marble_01"), 2.6, rough=0.28, normal=0.5, ao=0.3, coat=0.15,
+                        remap=("#8A8378", "#BDB6AA", 0.27, 0.44))
 
     def make_travertine(self):     # honed grey-beige stone #8E887A
         return self.pbr("honed stone", self.T("marble_01"), 1.2, rough=0.42, normal=0.8,
@@ -575,7 +547,7 @@ class Mats:
         bb = nt.nodes.new("ShaderNodeBlackbody")
         bb.inputs[0].default_value = 2800
         em = nt.nodes.new("ShaderNodeEmission")
-        em.inputs["Strength"].default_value = 6.0
+        em.inputs["Strength"].default_value = 15.0
         nt.links.new(bb.outputs[0], em.inputs["Color"])
         gl = nt.nodes.new("ShaderNodeBsdfGlossy")
         gl.inputs["Roughness"].default_value = 0.05
@@ -589,7 +561,7 @@ class Mats:
         return m
 
     def make_led(self):
-        return self.emit("LED strip 2700K", 2700, 40.0)
+        return self.emit("LED strip 3000K", 3000, 90.0)
 
     def make_lampshade(self):
         m, nt, out = self.new("linen lampshade")
@@ -1462,93 +1434,121 @@ def pcyl(name, x, y0, z, r_ft, h_ft, mat, C, **kw):
 
 
 def style_living(plan, M, C, A, lights):
-    """The double-height living room, redesigned: fluted teak wall, warm grey marble TV wall, limestone floor,
-    coves and spots, a globe pendant cluster, sheers and drapes, an L-sofa with cushions and a throw, rug,
-    coffee tables with books and flowers, plants, art, a floor lamp."""
+    """The double-height living room, redesigned (owner: "modern, wood + stone"; reference brief 4.2): fluted teak
+    TV wall, warm grey marble TV panel, honed stone floor, teak-slat walkway soffit with linear light, coves and spots,
+    ledgestone on the upper side wall, a globe pendant cluster, sheers and drapes, an L-sofa with cushions and a throw,
+    wool rug, round coffee tables with books and flowers, cognac lounge chair, black arc lamp, plants, art."""
     y = plan["levels"]["gf"]           # 1.5 ft
     ff = plan["levels"]["ff"]          # 12.5
     roofc = plan["levels"]["roof"] - plan["slab"]   # 23.0 (roof slab underside)
     ffc = ff - plan["slab"]            # 12.0 (first-floor slab underside)
 
-    # ---- fluted teak wall, full height, on the south wall of the living room (x = 25.5), z 24.45 .. 35.7
+    # ---- fluted teak wall, full height, on the living room's south wall (x = 25.5), z 24.45 .. 35.7: 25 mm flutes
     slats = MB("fluted teak wall", C)
     back = MB("fluted backing", C)
-    back.box(25.5, y, 24.45, 25.55, roofc, 35.7, M.black)
-    z = 24.5
-    while z + 0.148 < 35.7:
-        slats.box(25.55, y, z, 25.62, roofc, z + 0.148, M.teakClad)
-        z += 0.148 + 0.05
+    back.box(25.5, y, 24.45, 25.55, roofc, 35.72, M.black)
+    z, w, gap = 24.47, 0.082, 0.033
+    while z + w < 35.72:
+        slats.box(25.55, y, z, 25.61, roofc, z + w, M.teakClad)
+        z += w + gap
     so = slats.finish()
     md = so.modifiers.new("bevel", "BEVEL")
-    md.width = 0.004
+    md.width = 0.003
     md.segments = 2
     md.limit_method = "ANGLE"
     back.finish()
-
-    # ---- warm grey marble TV panel (proud of the slats), floating teak console with a glow under it, TV
-    zc = 30.1
-    po = pbox("marble tv wall", 25.62, y, zc - 4.6, 25.8, y + 10.2, zc + 4.6, M.marbleWarm, C, bevel=0.004, segs=2,
-              smooth=False)
-    pbox("tv console", 25.8, y + 1.25, zc - 3.8, 27.25, y + 2.4, zc + 3.8, M.teak, C, bevel=0.006, segs=2, smooth=False)
-    emissive_strip("console glow", V(26.6, y + 1.23, zc - 3.6), V(26.6, y + 1.23, zc + 3.6), 0.03, M.led, C,
+    # a 3000 K linear light at the top of the flutes, grazing down so each flute casts a fine shadow
+    lights.area("teak grazer", V(25.85, roofc - 0.15, 30.1), size=(11.0 * FT, 0.04), watts=25, kelvin=3000,
+                aim=(0, -0.12, -1))
+    emissive_strip("teak grazer line", V(25.85, roofc - 0.12, 24.6), V(25.85, roofc - 0.12, 35.6), 0.02, M.led, C,
                    normal=(0, 0, -1))
-    tv_w, tv_h = 57 * 0.0254 / FT, 32 * 0.0254 / FT          # a 65" screen, in feet
-    pbox("tv", 25.8, y + 4.9 - tv_h / 2, zc - tv_w / 2, 25.9, y + 4.9 + tv_h / 2, zc + tv_w / 2, M.screen, C, bevel=0.003,
-         segs=1, smooth=False)
-    # decor on the console: vases, books, a bonsai
-    top = y + 2.4
-    A.place("ceramic_vase_01", V(26.55, top, zc + 3.1), 0, c=C, scale=1.0)
-    A.place("ceramic_vase_04", V(26.45, top, zc + 2.5), 0.6, c=C, scale=0.8)
-    books(C, M, V(26.5, top, zc - 2.9), 0.1, n=3)
-    A.place("potted_plant_01", V(26.5, top, zc - 2.0), 0.3, c=C, scale=0.5)
 
-    # ---- the band between the two storeys of glass, clad in teak inside
+    # ---- warm grey marble TV panel (proud of the flutes), floating teak console with a glow under it, 65" TV
+    zc = 30.6
+    pbox("marble tv wall", 25.61, y, zc - 4.2, 25.78, y + 10.0, zc + 4.2, M.marbleWarm, C, bevel=0.004, segs=2, smooth=False)
+    pbox("tv console", 25.78, y + 1.25, zc - 3.4, 27.2, y + 2.35, zc + 3.4, M.teak, C, bevel=0.006, segs=2, smooth=False)
+    emissive_strip("console glow", V(26.5, y + 1.23, zc - 3.25), V(26.5, y + 1.23, zc + 3.25), 0.03, M.led, C,
+                   normal=(0, 0, -1))
+    tv_w, tv_h = 57 * 0.0254 / FT, 32 * 0.0254 / FT
+    pbox("tv", 25.78, y + 4.9 - tv_h / 2, zc - tv_w / 2, 25.87, y + 4.9 + tv_h / 2, zc + tv_w / 2, M.screen, C, bevel=0.003,
+         segs=1, smooth=False)
+    top = y + 2.35
+    A.place("ceramic_vase_01", V(26.5, top, zc + 2.85), 0, c=C, scale=1.0)
+    A.place("ceramic_vase_04", V(26.4, top, zc + 2.3), 0.6, c=C, scale=0.8)
+    books(C, M, V(26.5, top, zc - 2.7), 0.1, n=3)
+    A.place("potted_plant_01", V(26.5, top, zc - 1.9), 0.3, c=C, scale=0.5)
+
+    # ---- the band between the two storeys of glass, teak inside
     band = MB("glass band teak", C)
     band.box(27.5, y + 8.0, 35.62, 40.5, ff, 35.75, M.teakClad)
     band.finish()
 
-    # ---- false ceilings with cove LEDs (2700 K) and recessed spots
-    fc = MB("false ceilings", C)
+    # ---- ledgestone on the upper side wall of the north void (x = 42.5, faces south), lit by a grazing line at the top
+    stone = MB("ledgestone side wall", C)
+    stone.box(42.38, ff, 24.4, 42.5, roofc, 30.75, M.stone)
+    stone.box(42.38, ff, 31.5, 42.5, roofc, 35.72, M.stone)
+    st = stone.finish()
+    lights.area("stone grazer", V(42.2, roofc - 0.15, 30.0), size=(11.0 * FT, 0.04), watts=20, kelvin=3000, aim=(0, 0.12, -1))
+    emissive_strip("stone grazer line", V(42.2, roofc - 0.12, 24.6), V(42.2, roofc - 0.12, 35.5), 0.02, M.led, C,
+                   normal=(0, 0, -1))
+
+    # ---- false ceiling with a cove in the low zone under the corridor, recessed 3000 K spots (7 W, 24 deg)
+    fc = MB("false ceiling", C)
     drop = 0.7
-    zone = (25.5, 19.125, 42.5, 24.375)          # low zone under the first-floor corridor
-    wk = (31.5, 24.375, 36.75, 35.62)            # the walkway's underside
+    zone = (25.5, 19.125, 42.5, 24.375)
     inset = 0.35
     fy0, fy1 = ffc - drop, ffc - drop + 0.25
     fc.box(zone[0] + inset, fy0, zone[1] + inset, zone[2] - inset, fy1, zone[3] - inset, M.ceiling)
-    fc.box(wk[0] + inset, fy0, wk[1] + 0.02, wk[2] - inset, fy1, wk[3], M.ceiling)
     fc.finish()
-    yl = fy1 + 0.01
-    for (xa, za, xb, zb) in ((zone[0] + inset + 0.06, zone[1] + inset + 0.06, zone[2] - inset - 0.06, zone[1] + inset + 0.06),
-                             (zone[0] + inset + 0.06, zone[3] - inset - 0.06, zone[2] - inset - 0.06, zone[3] - inset - 0.06),
-                             (zone[0] + inset + 0.06, zone[1] + inset + 0.06, zone[0] + inset + 0.06, zone[3] - inset - 0.06),
-                             (zone[2] - inset - 0.06, zone[1] + inset + 0.06, zone[2] - inset - 0.06, zone[3] - inset - 0.06),
-                             (wk[0] + inset + 0.06, wk[1] + 0.3, wk[0] + inset + 0.06, wk[3] - 0.1),
-                             (wk[2] - inset - 0.06, wk[1] + 0.3, wk[2] - inset - 0.06, wk[3] - 0.1)):
-        emissive_strip("cove", V(xa, yl, za), V(xb, yl, zb), 0.025, M.led, C, normal=(0, 0, 1))
-    # recessed downlights: trim ring, glowing lens, a 3000 K spot (about 700 lm, 50 deg)
-    spots = [(28.5, 21.75), (34.0, 21.75), (39.5, 21.75), (34.12, 27.2), (34.12, 30.6), (34.12, 34.0)]
+    e = inset + 0.06
+    for (xa, za, xb, zb) in ((zone[0] + e, zone[1] + e, zone[2] - e, zone[1] + e), (zone[0] + e, zone[3] - e, zone[2] - e, zone[3] - e),
+                             (zone[0] + e, zone[1] + e, zone[0] + e, zone[3] - e), (zone[2] - e, zone[1] + e, zone[2] - e, zone[3] - e)):
+        emissive_strip("cove", V(xa, fy1 + 0.01, za), V(xb, fy1 + 0.01, zb), 0.025, M.led, C, normal=(0, 0, 1))
     lens = M.emit("spot lens", 3000, 60.0)
-    for i, (sx, sz) in enumerate(spots):
-        pcyl(f"spot trim {i}", sx, fy0 - 0.03, sz, 0.16, 0.03, M.black, C, verts=24)
-        pcyl(f"spot lens {i}", sx, fy0 - 0.035, sz, 0.1, 0.01, lens, C, verts=24)
-        lights.spot(f"spot {i}", V(sx, fy0 - 0.2, sz), (0, 0, -1), watts=25, kelvin=3000, angle=50, blend=0.6, radius=0.02)
-    # top of the double-height voids: linear grazers washing the teak wall and the art wall
-    lights.area("grazer teak", V(26.3, roofc - 0.25, 30.1), size=(10.8 * FT, 0.05), watts=40, kelvin=2700, aim=(0, -0.35, -1))
+    for i, (sx, sz) in enumerate(((28.4, 21.75), (32.4, 21.75), (36.4, 21.75), (40.2, 21.75))):
+        pcyl(f"spot trim {i}", sx, fy0 - 0.03, sz, 0.14, 0.03, M.black, C, verts=24)
+        pcyl(f"spot lens {i}", sx, fy0 - 0.035, sz, 0.08, 0.01, lens, C, verts=24)
+        lights.spot(f"spot {i}", V(sx, fy0 - 0.2, sz), (0, 0, -1), watts=60, kelvin=3000, angle=30, blend=0.5, radius=0.015)
 
-    # ---- pendant cluster of opal globes in the north void, near the glass
-    canopy = (39.3, 32.2)
-    for i, (gx, gz, drop_ft, d) in enumerate(((38.6, 31.7, 8.5, 1.15), (39.9, 32.7, 10.0, 0.95), (39.0, 33.6, 7.4, 0.85),
-                                               (40.4, 31.4, 11.0, 0.75), (38.4, 34.2, 9.4, 1.0))):
+    # ---- the walkway's underside: teak slats with a recessed linear light, a cove line along both edges
+    wk = (31.5, 24.375, 36.75, 35.62)
+    soff = MB("walkway soffit teak", C)
+    sb = MB("walkway soffit backing", C)
+    sy = ffc - 0.5
+    sb.box(wk[0] + 0.3, sy + 0.12, wk[1], wk[2] - 0.3, ffc, wk[3], M.black)
+    for xa in (wk[0] + 0.25, wk[2] - 0.3):      # side fascias
+        soff.box(xa, sy, wk[1], xa + 0.05, ffc, wk[3], M.teak)
+    x = wk[0] + 0.32
+    mid = (wk[0] + wk[2]) / 2
+    while x + 0.2 < wk[2] - 0.32:
+        if abs(x + 0.1 - mid) > 0.18:
+            soff.box(x, sy, wk[1] + 0.02, x + 0.2, sy + 0.12, wk[3], M.teak)
+        x += 0.27
+    so = soff.finish()
+    md = so.modifiers.new("bevel", "BEVEL")
+    md.width = 0.003
+    md.segments = 1
+    md.limit_method = "ANGLE"
+    sb.finish()
+    emissive_strip("walkway linear light", V(mid, sy + 0.1, wk[1] + 0.2), V(mid, sy + 0.1, wk[3] - 0.1), 0.06, M.led, C,
+                   normal=(0, 0, -1))
+    for xa in (wk[0] + 0.12, wk[2] - 0.12):
+        emissive_strip("walkway cove", V(xa, ffc - 0.06, wk[1] + 0.1), V(xa, ffc - 0.06, wk[3] - 0.1), 0.03, M.led, C,
+                       normal=(0, 0, -1))
+
+    # ---- statement pendant: a cluster of opal globes on long drops in the north void, lowest about 3.5 m up
+    for i, (gx, gz, drop_ft, d) in enumerate(((37.6, 32.2, 10.4, 1.15), (38.9, 33.4, 11.5, 0.95), (38.0, 34.4, 9.4, 0.85),
+                                               (39.5, 32.0, 10.0, 0.75), (37.4, 35.0, 10.9, 1.0))):
         yb = roofc - drop_ft
         sphere(f"globe {i}", d * FT / 2, V(gx, yb, gz), M.opal, C)
         cyl(f"cable {i}", 0.0025, (roofc - yb - d / 2) * FT, V(gx, (yb + d / 2 + roofc) / 2, gz), M.black, C, verts=8,
             smooth=False)
         pcyl(f"cap {i}", gx, yb + d / 2 - 0.05, gz, 0.12, 0.16, M.brass, C, verts=24)
-    pcyl("canopy", canopy[0], roofc - 0.12, canopy[1], 0.9, 0.12, M.brass, C)
+    pcyl("canopy", 38.3, roofc - 0.12, 33.4, 0.9, 0.12, M.brass, C)
 
-    # ---- curtains: sheers drawn over part of the glass, taupe drapes stacked at the ends
-    curtain(C, "sheer south", M.sheer, 27.6, 30.6, 35.42, y + 0.05, roofc - 0.15, amp=0.09, wave=0.45)
-    curtain(C, "sheer north", M.sheer, 37.6, 40.4, 35.42, y + 0.05, roofc - 0.15, amp=0.09, wave=0.45)
+    # ---- curtains on a ceiling track: sheers half drawn, taupe drapes stacked at the ends
+    curtain(C, "sheer south", M.sheer, 27.6, 30.4, 35.42, y + 0.05, roofc - 0.15, amp=0.09, wave=0.42)
+    curtain(C, "sheer north", M.sheer, 37.8, 40.4, 35.42, y + 0.05, roofc - 0.15, amp=0.09, wave=0.42)
     curtain(C, "drape south", M.drape, 25.75, 27.7, 35.2, y + 0.03, roofc - 0.15, amp=0.16, wave=0.6)
     curtain(C, "drape north", M.drape, 40.3, 42.3, 35.2, y + 0.03, roofc - 0.15, amp=0.16, wave=0.6)
     tr = MB("curtain tracks", C)
@@ -1556,37 +1556,65 @@ def style_living(plan, M, C, A, lights):
     tr.box(36.85, roofc - 0.12, 35.1, 42.4, roofc, 35.55, M.black)
     tr.finish()
 
-    # ---- rug, L-sofa, coffee tables
-    pbox("rug", 28.6, y, 24.6, 38.6, y + 0.06, 34.0, M.rug, C, bevel=0.006, segs=2, smooth=False)
-    sofa_l(C, M, y)
-    pcyl("coffee table stone", 33.3, y + 0.06, 28.4, 1.05, 1.2, M.travertine, C, bevel=0.01)
-    pcyl("coffee table teak", 31.5, y + 0.06, 29.6, 0.8, 0.95, M.teak, C, bevel=0.008)
-    books(C, M, V(33.1, y + 1.26, 27.9), 0.4, n=3)
-    A.place("ceramic_vase_02", V(33.6, y + 1.26, 28.8), 0, c=C, scale=0.9)
-    flowers(C, M, V(33.6, y + 1.26, 28.8) + Vector((0, 0, 0.29)))
-    A.place("ceramic_vase_04", V(31.5, y + 1.01, 29.6), 0.3, c=C, scale=0.7)
+    # ---- wool rug (about 3.2 x 3.4 m), L-sofa, round coffee tables at two heights
+    pbox("rug", 28.3, y, 24.4, 38.9, y + 0.06, 34.6, M.rug, C, bevel=0.006, segs=2, smooth=False)
+    sofa(C, M, y)
+    soft("pouf", 36.0, y + 0.06, 32.6, 37.6, y + 1.35, 34.2, M.teddy, C, r=0.12)
+    pcyl("coffee table stone", 34.5, y + 0.06, 29.9, 1.05, 1.2, M.travertine, C, bevel=0.01)
+    pcyl("coffee table teak", 32.5, y + 0.06, 30.9, 0.8, 0.95, M.teak, C, bevel=0.008)
+    books(C, M, V(34.3, y + 1.26, 29.4), 0.4, n=3)
+    A.place("ceramic_vase_02", V(34.8, y + 1.26, 30.3), 0, c=C, scale=0.9)
+    flowers(C, M, V(34.8, y + 1.26, 30.3) + Vector((0, 0, 0.29)))
+    A.place("ceramic_vase_04", V(32.5, y + 1.01, 30.9), 0.3, c=C, scale=0.7)
 
-    # ---- lounge chair by the teak wall near the glass, side table, floor lamp
-    A.place("mid_century_lounge_chair", V(28.8, y, 26.0), math.radians(135), c=C)
-    pcyl("side table", 27.3, y, 34.6, 0.7, 1.6, M.travertine, C, bevel=0.006)
-    A.place("ceramic_vase_01", V(27.3, y + 1.6, 34.6), 0.2, c=C, scale=0.8)
-    floor_lamp(C, M, lights, V(29.3, y, 32.8))
+    # ---- cognac leather lounge chair facing the sofa, black arc floor lamp over it, stone side table
+    A.place("mid_century_lounge_chair", V(29.8, y, 27.4), math.radians(205), c=C)
+    arc_lamp(C, M, lights, base=(27.6, y, 25.2), head=(29.6, y + 6.4, 27.2))
+    pcyl("side table", 28.0, y + 0.06, 30.0, 0.55, 1.55, M.travertine, C, bevel=0.006)
+    pot(C, M, V(28.0, y + 1.61, 30.0), 0.09, 0.14, M.ceramicW)
+    A.place("fern_02", V(28.0, y + 1.61 + 0.43, 30.0), 0.0, c=C, scale=0.45, variant="_b")
 
-    # ---- plants
+    # ---- plants: a tall pachira in a stone planter by the glass, a calathea by the TV wall
     pot(C, M, V(41.4, y, 34.5), 0.3, 0.55, M.potStone)
     A.place("pachira_aquatica_01", V(41.4, y + 1.7, 34.5), 0.8, c=C, height=1.6, variant="leaves_d")
     A.place("pachira_aquatica_01", V(41.4, y + 1.7, 34.5), 0.8, c=C, height=1.15, variant="bark_d")
-    pot(C, M, V(26.4, y, 23.4), 0.22, 0.45, M.ceramicT)
-    A.place("calathea_orbifolia_01", V(26.4, y + 1.42, 23.4), 0.2, c=C, scale=2.2, variant="_a")
-    A.place("potted_plant_02", V(41.9, y, 25.3), 0.0, c=C)
+    pot(C, M, V(26.5, y, 35.0), 0.2, 0.45, M.ceramicT)
+    A.place("calathea_orbifolia_01", V(26.5, y + 1.42, 35.0), 0.2, c=C, scale=2.2, variant="_a")
 
-    # ---- art: tall canvases in the double height, on the north wall beside the glass (x = 42.5, faces south)
-    for i, (za, zb, ya, yb) in enumerate(((32.0, 35.3, 13.6, 18.4),)):
-        pbox(f"art frame {i}", 42.36, ya, za, 42.5, yb, zb, M.black, C, bevel=0.003, segs=1, smooth=False)
-        art = pbox(f"art {i}", 42.33, ya + 0.12, za + 0.12, 42.36, yb - 0.12, zb - 0.12, M.canvasArt, C, bevel=0.0,
-                   smooth=False)
-        uv_fit(art)
-    lights.area("art light", V(41.6, 19.4, 33.65), size=(3.0 * FT, 0.05), watts=12, kelvin=2700, aim=(0, 0.6, -1))
+    # ---- art: a large abstract canvas in warm neutrals on the north wall by the glass (x = 42.5, faces south)
+    za, zb, ya, yb = 31.9, 35.2, y + 3.4, y + 8.2
+    pbox("art frame", 42.38, ya, za, 42.5, yb, zb, M.black, C, bevel=0.003, segs=1, smooth=False)
+    art = pbox("art", 42.35, ya + 0.1, za + 0.1, 42.38, yb - 0.1, zb - 0.1, M.canvasArt, C, bevel=0.0, smooth=False)
+    uv_fit(art)
+
+
+def arc_lamp(C, M, lights, base, head):
+    """a black arc floor lamp: marble base, a thin arm bending over to a dome shade (plan feet)"""
+    b, h = V(*base), V(*head)
+    cyl("arc lamp base", 0.17, 0.04, b + Vector((0, 0, 0.02)), M.marbleWarm, C, bevel=0.005)
+    pts = []
+    up = b.z + (h.z - b.z) * 1.12
+    for i in range(25):
+        t = i / 24
+        # quadratic bezier: base -> high control over the base -> head
+        c = Vector((b.x, b.y, up))
+        p = (1 - t) ** 2 * b + 2 * (1 - t) * t * c + t * t * (h + Vector((0, 0, 0.12)))
+        pts.append(p)
+    for i in range(len(pts) - 1):
+        d = pts[i + 1] - pts[i]
+        seg = cyl(f"arc {i}", 0.008, d.length + 0.004, (pts[i] + pts[i + 1]) / 2, M.black, C, verts=8, smooth=True)
+        seg.rotation_euler = d.to_track_quat("Z", "Y").to_euler()
+    shade = sphere("arc shade", 0.17, h + Vector((0, 0, 0.02)), M.black, C, scale=(1, 1, 0.55))
+    me = shade.data
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    bmesh.ops.delete(bm, geom=[v for v in bm.verts if v.co.z < -0.01], context="VERTS")
+    bm.to_mesh(me)
+    bm.free()
+    sol = shade.modifiers.new("thick", "SOLIDIFY")
+    sol.thickness = 0.004
+    sphere("arc bulb", 0.035, h - Vector((0, 0, 0.01)), M.emit("bulb", 2700, 40.0), C, seg=16)
+    lights.spot("arc lamp", h - Vector((0, 0, 0.03)), (0, 0, -1), watts=40, kelvin=2700, angle=110, blend=0.8, radius=0.04)
 
 
 def uv_fit(ob):
@@ -1627,42 +1655,25 @@ def soft(name, x1, y1, z1, x2, y2, z2, mat, C, r=0.06):
     return pbox(name, x1, y1, z1, x2, y2, z2, mat, C, bevel=r, segs=2, sub=2)
 
 
-def sofa_l(C, M, y):
-    """L-sofa: the long run faces the TV wall (south), its back on the north side; the return runs along the glass
-    end and faces back into the room. Plan feet."""
+def sofa(C, M, y):
+    """a low modular sofa facing the TV wall (south), its back to the foyer opening; plan feet"""
     s = M.sofa
-    xb, xf = 40.2, 37.0          # long run: back edge (north), front edge
-    z0, z1 = 25.6, 34.6          # long run: open end, glass end (back of the return)
-    zr = 31.4                    # return: front edge
-    xr = 30.4                    # return: open end
+    xb, xf = 41.2, 38.0          # back edge (north), front edge
+    z0, z1 = 24.6, 33.4          # the two arm ends
     base_top = y + 0.95
-    # recessed dark plinths
     pbox("sofa plinth", xf + 0.15, y, z0 + 0.15, xb - 0.15, y + 0.4, z1 - 0.15, M.black, C, bevel=0.004, segs=1, smooth=False)
-    pbox("sofa plinth r", xr + 0.15, y, zr + 0.15, xf + 0.2, y + 0.4, z1 - 0.15, M.black, C, bevel=0.004, segs=1, smooth=False)
-    # upholstered bases
     soft("sofa base", xf, y + 0.35, z0, xb, base_top, z1, s, C, r=0.05)
-    soft("sofa base r", xr, y + 0.35, zr, xf + 0.1, base_top, z1, s, C, r=0.05)
-    # seat cushions
-    soft("seat 1", xf + 0.05, base_top - 0.05, z0 + 0.6, xb - 0.8, base_top + 0.45, z0 + 3.45, s, C)
-    soft("seat 2", xf + 0.05, base_top - 0.05, z0 + 3.5, xb - 0.8, base_top + 0.45, z0 + 6.35, s, C)
-    soft("seat corner", xf + 0.05, base_top - 0.05, z0 + 6.4, xb - 0.8, base_top + 0.45, z1 - 0.8, s, C)
-    soft("seat r1", xr + 0.6, base_top - 0.05, zr + 0.05, xr + 3.4, base_top + 0.45, z1 - 0.8, s, C)
-    soft("seat r2", xr + 3.45, base_top - 0.05, zr + 0.05, xf + 0.02, base_top + 0.45, z1 - 0.8, s, C)
-    # backs
-    soft("back long", xb - 0.8, base_top - 0.05, z0 + 0.6, xb, base_top + 1.35, z1, s, C, r=0.1)
-    soft("back return", xr + 0.6, base_top - 0.05, z1 - 0.8, xb - 0.8, base_top + 1.35, z1, s, C, r=0.1)
-    # arms at the two open ends
-    soft("arm long", xf, base_top - 0.05, z0, xb, base_top + 0.95, z0 + 0.6, s, C, r=0.1)
-    soft("arm return", xr, base_top - 0.05, zr, xr + 0.6, base_top + 0.95, z1, s, C, r=0.1)
-    # cushions leaning on the backs: long run faces south (-x), return faces west (-z)
+    zs = [z0 + 0.6 + i * (z1 - z0 - 1.2) / 3 for i in range(4)]
+    for i in range(3):
+        soft(f"seat {i}", xf + 0.05, base_top - 0.05, zs[i] + 0.03, xb - 0.8, base_top + 0.45, zs[i + 1] - 0.03, s, C)
+    soft("back", xb - 0.8, base_top - 0.05, z0 + 0.6, xb, base_top + 1.35, z1 - 0.6, s, C, r=0.1)
+    soft("arm a", xf, base_top - 0.05, z0, xb, base_top + 0.95, z0 + 0.6, s, C, r=0.1)
+    soft("arm b", xf, base_top - 0.05, z1 - 0.6, xb, base_top + 0.95, z1, s, C, r=0.1)
     ct = base_top + 0.45 + 0.75
     lean = math.radians(72)
-    for i, (px, pz, mat, rz) in enumerate(((xb - 1.05, z0 + 1.45, M.velvetOchre, 0.12), (xb - 1.05, z0 + 2.9, M.teddy, -0.08),
-                                           (xb - 1.05, z1 - 1.55, M.velvetOlive, 0.2))):
-        pillow(f"cushion {i}", 1.6 * FT, 1.6 * FT, 0.16, V(px, ct, pz), (lean, 0, rz), mat, C)
-    for i, (px, pz, mat, rz) in enumerate(((xr + 1.6, z1 - 1.05, M.teddy, -R + 0.1), (xr + 3.1, z1 - 1.05, M.velvetOchre, -R - 0.15))):
-        pillow(f"cushion r{i}", 1.6 * FT, 1.6 * FT, 0.16, V(px, ct, pz), (lean, 0, rz), mat, C)
-    # a knitted throw over the long run's open arm
+    for i, (pz, mat, rz) in enumerate(((z0 + 1.4, M.velvetOchre, 0.12), (z0 + 2.8, M.teddy, -0.08), (z1 - 2.6, M.velvetOlive, 0.1),
+                                       (z1 - 1.3, M.teddy, -0.15))):
+        pillow(f"cushion {i}", 1.6 * FT, 1.6 * FT, 0.16, V(xb - 1.05, ct, pz), (lean, 0, rz), mat, C)
     throw(C, M, (xf + xb) / 2 - 0.4, base_top + 0.95, z0 + 0.3, 2.2)
 
 
@@ -1785,11 +1796,20 @@ def port_furniture(plan, M, C, A):
 # ------------------------------------------------------------------------------------------------- exterior styling
 def style_exterior(plan, M, C, A, lights):
     y = plan["levels"]["gf"]
-    # trees: on the footpaths (both sides of the road) and in the plot's south-west corner
-    A.place("island_tree_02", V(66.5, 0.4, 44.0), 2.2, c=C, scale=1.35)
+    # trees: on the near footpath beside the plot, in the neighbour's yard to the south, and across the road
+    # (the ones across the road cast no shadow, so the low morning sun still reaches the front: a render cheat)
+    A.place("island_tree_02", V(67.0, 0.4, 44.0), 2.2, c=C, scale=1.35)
     A.place("island_tree_02", V(7.0, 0.4, 44.0), 0.7, c=C, scale=1.25)
-    A.place("island_tree_02", V(30.0, 0.4, 78.5), 4.0, c=C, scale=1.3)
-    A.place("island_tree_02", V(-4.0, 0.0, 30.0), 1.0, c=C, scale=1.4)
+    A.place("island_tree_02", V(-6.0, 0.0, 30.0), 1.0, c=C, scale=1.5)
+    for i, (tx, tz, sc) in enumerate(((22.0, 92.0, 1.6), (40.0, 95.0, 1.8), (55.0, 90.0, 1.4), (8.0, 96.0, 1.7))):
+        t = A.place("island_tree_02", V(tx, 0.0, tz), i * 1.7, c=C, scale=sc)
+        if t:
+            t.visible_shadow = False
+    # neighbour's compound wall across the road, hedge behind it
+    nb = MB("neighbour wall", C)
+    nb.box(-80, 0.0, 84.0, 150, 5.0, 84.6, [M.paint, M.paint, M.coping, M.paint, M.paint, M.paint])
+    nb.box(-80, 0.0, 84.6, 150, 6.5, 86.5, M.hedge)
+    nb.finish()
     # hedges inside the front compound wall
     hedge = MB("hedges", C)
     hedge.box(0.3, 0.05, 38.9, 14.5, 3.0, 39.9, M.hedge)
@@ -1817,7 +1837,7 @@ def style_exterior(plan, M, C, A, lights):
         A.place("shrub_03", V(x, 0.05, 38.5 + rnd.uniform(-0.2, 0.1)), rnd.uniform(0, 6.28), c=C, scale=rnd.uniform(2.2, 3.0),
                 variant=rnd.choice("ab"))
     # the car in the parking, nose toward the gate
-    car(C, M, V(55.0, 0.25, 36.4))
+    car(C, M, V(55.6, 0.25, 36.6), yaw=math.radians(-15))
     # warm lights: uplights washing the stone and the teak fins, lanterns on the gate pillars (about 600 lm, 40 deg)
     for x in (16.5, 19.5, 22.5):
         lights.spot(f"uplight court {x}", V(x, 0.2, 38.95), (-0.25, 0, 1), watts=30, kelvin=2700, angle=40, blend=0.7,
@@ -1825,15 +1845,34 @@ def style_exterior(plan, M, C, A, lights):
     for i in range(0, 9, 2):
         x = 27.6 + i * (12.8 / 8)
         lights.spot(f"uplight fin {i}", V(x, 0.15, 38.0), (-0.2, 0, 1), watts=30, kelvin=2700, angle=30, blend=0.7, radius=0.02)
-    lamp_glass = M.emit("lamp glass", 2700, 25.0)
-    for x in (43.8, 48.9, 51.9, 63.6):
-        pbox("pillar lamp", x - 0.25, 4.6, 40.0, x + 0.25, 5.25, 40.5, lamp_glass, C, bevel=0.01, segs=1, smooth=False)
-        pbox("pillar lamp cap", x - 0.3, 5.25, 39.95, x + 0.3, 5.35, 40.55, M.black, C, bevel=0.005, segs=1, smooth=False)
-        lights.point(f"pillar {x}", V(x, 4.95, 40.25), watts=1.5, kelvin=2700, radius=0.06)
+    for x in (43.8, 48.9, 51.9, 63.6):       # opal globe lights on the gate piers
+        sphere(f"pier globe {x}", 0.15, V(x, 4.6, 40.25) + Vector((0, 0, 0.15)), M.opal, C)
     lights.spot("porch", V(47.75, y + 9.2, 33.0), (0, 0, -1), watts=30, kelvin=2700, angle=70, blend=0.6, radius=0.03)
+    # balcony soffit over the parking: teak slats with 2700 K downlights about 1 m apart (brief 4.1)
+    ffc = plan["levels"]["ff"] - plan["slab"]
+    sof = MB("parking soffit teak", C)
+    x = 52.15
+    while x + 0.25 < 63.4:
+        sof.box(x, ffc - 0.35, 31.6, x + 0.25, ffc - 0.2, 39.95, M.teak)
+        x += 0.33
+    sof.box(52.0, ffc - 0.2, 31.5, 63.5, ffc, 40.0, M.black)
+    sof.finish()
+    lens = M.emit("soffit lens", 2700, 60.0)
+    for sx in (54.5, 58.0, 61.5):
+        for sz in (33.5, 37.0):
+            pcyl("soffit spot", sx, ffc - 0.38, sz, 0.1, 0.03, lens, C, verts=16)
+            lights.spot("soffit spot", V(sx, ffc - 0.45, sz), (0, 0, -1), watts=45, kelvin=2700, angle=40, blend=0.5,
+                        radius=0.015)
+    # up/down wall lights on the gate piers' inner faces and beside the main door
+    cylm = M.black
+    for (wx, wy, wz) in ((44.3, y + 6.0, 31.65), (43.8, 3.4, 39.72), (51.9, 3.4, 39.72)):
+        pcyl("wall light", wx, wy - 0.4, wz, 0.12, 0.8, cylm, C, verts=24)
+        lights.spot("wall light up", V(wx, wy + 0.45, wz - 0.15), (0, 0, 1), watts=15, kelvin=3000, angle=25, blend=0.4, radius=0.01)
+        lights.spot("wall light down", V(wx, wy - 0.45, wz - 0.15), (0, 0, -1), watts=15, kelvin=3000, angle=25, blend=0.4,
+                    radius=0.01)
 
 
-def car(C, M, nose):
+def car(C, M, nose, yaw=0.0):
     """a simple modern crossover, 4.3 m long, front bumper at `nose` (Blender metres), pointing +X (to the road),
     its width along +Y from nose.y"""
     L, W, H = 4.3, 1.8, 1.55
@@ -1865,6 +1904,18 @@ def car(C, M, nose):
     rbox("grille", (0.03, 0.9, 0.16), base + Vector((L - 0.02, W / 2, 0.55)), M.black, C, bevel=0.01, segs=1, smooth=False)
     rbox("taillight", (0.04, W - 0.2, 0.06), base + Vector((0.02, W / 2, 0.86)), M.emit("tail", 1200, 0.6), C, bevel=0.01,
          segs=1, smooth=False)
+    # turn the whole car about its nose
+    piv = bpy.data.objects.new("car", None)
+    piv.location = nose + Vector((0, W / 2, 0))
+    C.objects.link(piv)
+    bpy.context.view_layer.update()
+    for o in list(C.objects):
+        if o.name.split(".")[0] in ("car body", "car cabin", "car roof", "tyre", "rim", "headlight", "grille", "taillight") \
+                and o.parent is None and o is not piv:
+            mw = o.matrix_world.copy()
+            o.parent = piv
+            o.matrix_parent_inverse = piv.matrix_world.inverted()
+    piv.rotation_euler = (0, 0, yaw)
     return body
 
 
@@ -1938,8 +1989,10 @@ def sun_direction(hour, day=30, lat=14.2):
     return Vector((east, north, up)).normalized(), alt, az
 
 
-def setup_world_and_sun(C, hour, day, sun_strength, sky_strength, sun_angle=0.8):
+def setup_world_and_sun(C, hour, day, strength, sky_strength, sun_angle=0.8):
     d, alt, az = sun_direction(hour, day)
+    if strength is None:
+        strength = sun_strength(math.degrees(alt))
     w = bpy.data.worlds.new("sky")
     bpy.context.scene.world = w
     w.use_nodes = True
@@ -1959,26 +2012,36 @@ def setup_world_and_sun(C, hour, day, sun_strength, sky_strength, sun_angle=0.8)
     nt.links.new(sky.outputs[0], bg.inputs[0])
     nt.links.new(bg.outputs[0], out.inputs[0])
     ld = bpy.data.lights.new("sun", "SUN")
-    ld.energy = sun_strength
+    ld.energy = strength
     ld.angle = math.radians(sun_angle)
     ld.use_temperature = True
-    ld.temperature = 4300 if math.degrees(alt) > 18 else 3600
+    # direct sun colour: about 3500 K at 10 deg up, 5000 K at 25 deg (more air mass, more red)
+    ld.temperature = min(5200, max(3200, 3500 + (math.degrees(alt) - 10) * 100))
     ob = bpy.data.objects.new("sun", ld)
     ob.rotation_euler = d.to_track_quat("Z", "Y").to_euler()
     C.objects.link(ob)
-    print(f"  sun: {hour:.2f} h, altitude {math.degrees(alt):.1f} deg, azimuth {math.degrees(az) % 360:.1f} deg")
+    print(f"  sun: {hour:.2f} h solar, altitude {math.degrees(alt):.1f} deg, azimuth {math.degrees(az) % 360:.1f} deg, "
+          f"{strength:.0f} W/m2, {ld.temperature:.0f} K")
     return ob
 
 
 # ====================================================================================================== cameras + render
 SHOTS = {
-    # eye 1.5 m above the ground-floor finish, level camera (two-point perspective), lens shift for the walkway
-    "living": dict(pos=(27.9, 1.5 + 1.5 / FT, 20.2), look=(33.6, 1.5 + 1.5 / FT, 33.0), lens=17.0, shift_y=0.16, hour=8.0,
-                   exposure=0.6, sun=12.0, sky=1.2),
-    # from the far footpath, north-east of the plot, golden-hour sun low in the east-south-east
-    "front": dict(pos=(72.0, 5.4, 79.0), look=(38.0, 5.4, 34.0), lens=24.0, shift_y=0.12, hour=7.05, exposure=-1.4,
-                  sun=9.0, sky=1.4),
+    # eye 1.2 m above the ground-floor finish, level camera (two-point perspective, lens shift for height);
+    # solar time on 30 January (hour 8.0 solar = about 8:35 IST): sun 22.6 deg up, from the east-south-east
+    "living": dict(pos=(33.5, 1.5 + 1.2 / FT, 19.4), look=(31.2, 1.5 + 1.2 / FT, 35.75), lens=20.0, shift_y=0.068,
+                   hour=8.0, exposure=-1.15, sun=None, sky=1.0, wb=4200),
+    # from the far footpath, north-east of the plot, 0.9 m eye (low hero, brief 4.1; also keeps the sun's glint in the
+    # upper glass behind the planter); low golden sun from behind the camera's left
+    "front": dict(pos=(56.0, 0.4 + 0.9 / FT, 79.0), look=(42.0, 0.4 + 0.9 / FT, 36.0), lens=28.0, shift_y=0.17,
+                  hour=7.25, exposure=-4.3, sun=None, sky=1.0, wb=5000),
 }
+
+
+def sun_strength(alt_deg):
+    """Sun lamp irradiance (W/m2, normal to the sun) that matches the sky texture's own sun disc at this elevation:
+    measured on a white plane, 67 at 8.5 deg and 113 at 22.6 deg (multiple-scattering sky, 700 m, haze 1.6)."""
+    return 67 + (113 - 67) * (alt_deg - 8.5) / (22.6 - 8.5)
 
 
 def camera(shot):
@@ -1999,7 +2062,7 @@ def camera(shot):
     return ob
 
 
-def render_settings(res, samples, exposure, threads=0):
+def render_settings(res, samples, exposure, threads=0, wb=5000):
     sc = bpy.context.scene
     sc.render.engine = "CYCLES"
     cy = sc.cycles
@@ -2041,6 +2104,11 @@ def render_settings(res, samples, exposure, threads=0):
     sc.view_settings.view_transform = "AgX"
     sc.view_settings.look = "AgX - Medium High Contrast"
     sc.view_settings.exposure = exposure
+    try:    # white balance near 5000 K: daylight reads neutral-warm, 2700-3000 K lights read amber (brief 3)
+        sc.view_settings.use_white_balance = True
+        sc.view_settings.white_balance_temperature = wb
+    except Exception:
+        pass
     sc.render.image_settings.file_format = "PNG"
     sc.render.image_settings.color_depth = "8"
 
@@ -2097,7 +2165,7 @@ def main(argv):
     ap.add_argument("--plan", default=str(ROOT / "public/plan.json"))
     ap.add_argument("--assets", default=str(ROOT / "public/assets"))
     ap.add_argument("--extra", default=os.environ.get("HOUSE_EXTRA_ASSETS", ""))
-    ap.add_argument("--shot", default="living", choices=list(SHOTS) + ["none"])
+    ap.add_argument("--shot", default="living", choices=list(SHOTS) + ["none", "top"])
     ap.add_argument("--res", default="960x540")
     ap.add_argument("--samples", type=int, default=64)
     ap.add_argument("--out", default=".")
@@ -2107,6 +2175,9 @@ def main(argv):
     ap.add_argument("--exposure", type=float, default=None)
     ap.add_argument("--hour", type=float, default=None)
     ap.add_argument("--set", action="append", default=[], help="override a shot value, e.g. lens=20")
+    ap.add_argument("--no-guiding", action="store_true")
+    ap.add_argument("--exr", action="store_true", help="also save the scene-linear render as EXR")
+    ap.add_argument("--threshold", type=float, default=0.02)
     args = ap.parse_args(argv)
     shot = args.shot
     if shot != "none":
@@ -2116,26 +2187,71 @@ def main(argv):
         if args.hour is not None:
             SHOTS[shot]["hour"] = args.hour
     plan, M = build(args)
-    if args.blend:
-        bpy.ops.wm.save_as_mainfile(filepath=str(Path(args.blend).resolve()), compress=True)
+    if shot == "top":
+        top_check(args)
+        return
     if shot == "none":
+        if args.blend:
+            bpy.ops.wm.save_as_mainfile(filepath=str(Path(args.blend).resolve()), compress=True)
         return
     s = SHOTS[shot]
     setup_world_and_sun(bpy.context.scene.collection, s["hour"], 30, s["sun"], s["sky"])
     camera(shot)
     res = tuple(int(v) for v in args.res.lower().split("x"))
-    render_settings(res, args.samples, s["exposure"] if args.exposure is None else args.exposure, args.threads)
+    render_settings(res, args.samples, s["exposure"] if args.exposure is None else args.exposure, args.threads,
+                    wb=s.get("wb", 5000))
+    bpy.context.scene.cycles.adaptive_threshold = args.threshold
+    if args.no_guiding:
+        bpy.context.scene.cycles.use_guiding = False
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     path = out / (args.name or f"{shot}_{res[0]}x{res[1]}_{args.samples}spp.png")
     bpy.context.scene.render.filepath = str(path)
+    if args.blend:
+        bpy.ops.wm.save_as_mainfile(filepath=str(Path(args.blend).resolve()), compress=True)
+    load0 = os.getloadavg()[0]
     t = time.time()
     bpy.ops.render.render(write_still=True)
     dt = time.time() - t
+    if args.exr:
+        rr = bpy.data.images["Render Result"]
+        ims = bpy.context.scene.render.image_settings
+        ims.file_format = "OPEN_EXR"
+        ims.color_depth = "16"
+        rr.save_render(str(path.with_suffix(".exr")), scene=bpy.context.scene)
+        ims.file_format = "PNG"
+        ims.color_depth = "8"
     vignette(path)
     print(f"RENDERED {path} in {dt:.1f} s ({res[0]}x{res[1]}, {args.samples} spp max)")
+    load1 = os.getloadavg()[0]
     with open(out / "render_times.txt", "a") as f:
-        f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}\t{path.name}\t{res[0]}x{res[1]}\t{args.samples} spp\t{dt:.1f} s\n")
+        f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}\t{path.name}\t{res[0]}x{res[1]}\t{args.samples} spp max"
+                f"\tadaptive {bpy.context.scene.cycles.adaptive_threshold}\tguiding {bpy.context.scene.cycles.use_guiding}"
+                f"\t{dt:.1f} s\tload {load0:.1f}->{load1:.1f}\n")
+
+
+def top_check(args):
+    """a plan view of the ground floor under the first-floor slab (Workbench): to check furniture placement"""
+    sc = bpy.context.scene
+    cd = bpy.data.cameras.new("top")
+    cd.type = "ORTHO"
+    cd.ortho_scale = 34 * FT
+    cd.clip_start = 0.01
+    cd.clip_end = 20
+    ob = bpy.data.objects.new("top", cd)
+    sc.collection.objects.link(ob)
+    ob.location = V(34.0, 10.8, 28.0)
+    ob.rotation_euler = (0, 0, 0)     # image up = plan north (+x), image right = east (road)
+    sc.camera = ob
+    sc.render.engine = "BLENDER_WORKBENCH"
+    sc.display.shading.light = "STUDIO"
+    sc.display.shading.color_type = "MATERIAL"
+    sc.render.resolution_x, sc.render.resolution_y = 1200, 1200
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    sc.render.filepath = str(out / "top_check.png")
+    bpy.ops.render.render(write_still=True)
+    print("RENDERED", sc.render.filepath)
 
 
 DESIGN_NOTES = """
