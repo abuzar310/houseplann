@@ -226,17 +226,95 @@ class Mats:
         return self.pbr("plinth stone", self.T("castle_wall_slates"), 1.0, normal=1.4,
                         remap=("#3A3631", "#8C8478", 0.04, 0.42))
 
-    def teak_mat(self, name, rot):
-        """the yard's teak face photo (1024 x 405 px) at real size: a board about 0.28 m wide, 0.7 m of grain per
-        repeat, re-coloured to oiled golden-brown heartwood (#9A6A3E), satin"""
-        return self.pbr(name, self.T("teak"), 0.7, rot=rot, aspect=405 / 1024, rough=0.5, normal=0, maps=("diff",),
-                        remap=("#553620", "#AD845C", 0.18, 0.74), diff_file="teak-face.jpg")
+    def teak_mat(self, name, rot, grooves=False):
+        """the yard's teak face photo (1024 x 405 px) at real size (0.7 m of grain per repeat, 0.28 m across),
+        re-coloured to oiled golden-brown heartwood (#9A6A3E), satin. Laid as 120 mm boards: each board takes the
+        photo from its own random place and tone, so nothing tiles; `grooves` adds the joints of board cladding."""
+        m, nt, b = self.principled(name, rough=0.5)
+        L = nt.links.new
+        tc = nt.nodes.new("ShaderNodeTexCoord")
+        r = nt.nodes.new("ShaderNodeMapping")
+        r.inputs["Rotation"].default_value = (0, 0, rot)
+        L(tc.outputs["UV"], r.inputs["Vector"])
+        sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+        L(r.outputs[0], sep.inputs[0])
+
+        def math(op, a, bval=None, clamp=False):
+            n = nt.nodes.new("ShaderNodeMath")
+            n.operation = op
+            n.use_clamp = clamp
+            for i, v in enumerate((a, bval)):
+                if v is None:
+                    continue
+                if isinstance(v, (int, float)):
+                    n.inputs[i].default_value = v
+                else:
+                    L(v, n.inputs[i])
+            return n.outputs[0]
+
+        bw = 0.12
+        k = math("FLOOR", math("DIVIDE", sep.outputs["Y"], bw))
+        wn = nt.nodes.new("ShaderNodeTexWhiteNoise")
+        wn.noise_dimensions = "1D"
+        L(k, wn.inputs["W"])
+        wn2 = nt.nodes.new("ShaderNodeTexWhiteNoise")
+        wn2.noise_dimensions = "1D"
+        L(math("ADD", k, 17.31), wn2.inputs["W"])
+        rnd, rnd2 = wn.outputs["Value"], wn2.outputs["Value"]
+        cx = math("ADD", sep.outputs["X"], math("MULTIPLY", rnd, 3.7))
+        cy = math("ADD", sep.outputs["Y"], math("MULTIPLY", rnd2, 0.16))
+        comb = nt.nodes.new("ShaderNodeCombineXYZ")
+        L(math("DIVIDE", cx, 0.7), comb.inputs["X"])
+        L(math("DIVIDE", cy, 0.7 * 405 / 1024), comb.inputs["Y"])
+        d = nt.nodes.new("ShaderNodeTexImage")
+        d.image = self.image(self.T("teak") / "teak-face.jpg")
+        d.extension = "MIRROR"          # the photo is not tileable: mirrored repeats have no seam
+        L(comb.outputs[0], d.inputs[0])
+        bw_node = nt.nodes.new("ShaderNodeRGBToBW")
+        L(d.outputs["Color"], bw_node.inputs[0])
+        ramp = nt.nodes.new("ShaderNodeValToRGB")
+        ramp.color_ramp.elements[0].position = 0.18
+        ramp.color_ramp.elements[0].color = (*hexc("#553620"), 1)
+        ramp.color_ramp.elements[1].position = 0.74
+        ramp.color_ramp.elements[1].color = (*hexc("#AD845C"), 1)
+        L(bw_node.outputs[0], ramp.inputs[0])
+        tone = nt.nodes.new("ShaderNodeMix")
+        tone.data_type = "RGBA"
+        tone.blend_type = "MULTIPLY"
+        L(math("MULTIPLY_ADD", rnd2, 0.3), tone.inputs[0]) if False else None
+        tone.inputs[0].default_value = 1.0
+        L(ramp.outputs[0], self.sock(tone, "A", "RGBA"))
+        tv = nt.nodes.new("ShaderNodeCombineColor")
+        f = math("ADD", math("MULTIPLY", rnd2, 0.25), 0.7 if grooves else 0.82)
+        for ch in ("Red", "Green", "Blue"):
+            L(f, tv.inputs[ch])
+        L(tv.outputs[0], self.sock(tone, "B", "RGBA"))
+        col = self.sock(tone, "Result", "RGBA", out=True)
+        if grooves:
+            fr = math("FRACT", math("DIVIDE", sep.outputs["Y"], bw))
+            g = math("LESS_THAN", fr, 0.035)
+            dark = nt.nodes.new("ShaderNodeMix")
+            dark.data_type = "RGBA"
+            L(g, dark.inputs[0])
+            L(col, self.sock(dark, "A", "RGBA"))
+            self.sock(dark, "B", "RGBA").default_value = (*hexc("#2A1C12"), 1)
+            col = self.sock(dark, "Result", "RGBA", out=True)
+            bump = nt.nodes.new("ShaderNodeBump")
+            bump.inputs["Strength"].default_value = 0.6
+            bump.inputs["Distance"].default_value = 0.004
+            L(math("SUBTRACT", 1.0, g), bump.inputs["Height"])
+            L(bump.outputs[0], b.inputs["Normal"])
+        L(col, b.inputs["Base Color"])
+        return m
 
     def make_teak(self):
         return self.teak_mat("teak", 0.0)
 
     def make_teakClad(self):   # grain up the wall
         return self.teak_mat("teak vertical", R)
+
+    def make_teakBoards(self):  # facade cladding: vertical 120 mm boards with joints
+        return self.teak_mat("teak cladding boards", R, grooves=True)
 
     def make_coping(self):     # light concrete coping on wall tops
         return self.principled("coping", hexc("#BDB4A6"), 0.75)[0]
@@ -679,6 +757,24 @@ class MB:
         return ob
 
 
+def inset_rings(outer, holes, d):
+    """the polygon (outer ring + holes) shrunk by d feet (mitred), as a list of (outer, holes)"""
+    from shapely.geometry import Polygon
+    poly = Polygon(clean_ring(outer), [clean_ring(h) for h in (holes or []) if len(clean_ring(h)) >= 3]).buffer(0)
+    out = poly.buffer(-d, join_style=2, mitre_limit=10.0)
+    geoms = getattr(out, "geoms", [out])
+    return [(list(g.exterior.coords)[:-1], [list(i.coords)[:-1] for i in g.interiors]) for g in geoms if not g.is_empty]
+
+
+def ring_band(outer, d_out, d_in):
+    """the band between the ring grown by d_out and shrunk by d_in (feet): for parapets and copings"""
+    from shapely.geometry import Polygon
+    poly = Polygon(clean_ring(outer)).buffer(0)
+    band = poly.buffer(d_out, join_style=2, mitre_limit=10.0).difference(poly.buffer(-d_in, join_style=2, mitre_limit=10.0))
+    geoms = getattr(band, "geoms", [band])
+    return [(list(g.exterior.coords)[:-1], [list(i.coords)[:-1] for i in g.interiors]) for g in geoms if not g.is_empty]
+
+
 def clean_ring(r):
     out = []
     for p in r:
@@ -967,7 +1063,7 @@ def build_structure(plan, M, C):
         if k == "gf" and d == "-x" and x1 >= 14.5 and x2 <= 15.5:
             return M.stone
         if k == "ff" and front and x1 >= 4 and x2 <= 25.6:
-            return M.teakClad
+            return M.teakBoards
         if k == "ff" and d == "+x" and x1 >= 61.5:
             return M.paintWarm
         if k == "gf" and d == "-z" and z1 < 2.1:
@@ -1058,13 +1154,17 @@ def build_structure(plan, M, C):
         base = 0 if (r["name"] in OUTDOOR or y < L["gf"]) else L["gf"] - 0.02
         B["gf"].slab(r["poly"], r["holes"], base, y, (mat, mat, M.plinth if y > 0.3 else mat))
     # first-floor slab with the voids, finishes; roof slab + parapet
+    # slabs are shrunk by 3 mm so their edges never share a plane with the walls they rest on
     for ring in plan["slabs"]["ff"]:
-        B["ff"].slab(ring["outer"], ring["holes"], L["ff"] - plan["slab"], L["ff"] - 0.02, (M.concrete, M.ceiling, M.paint))
+        for o, h in inset_rings(ring["outer"], ring["holes"], 0.01):
+            B["ff"].slab(o, h, L["ff"] - plan["slab"], L["ff"] - 0.02, (M.concrete, M.ceiling, M.paint))
     for r in fl["ff"]["rooms"]:
         mat = getattr(M, FINISH.get(r["finish"], "marble"))
-        B["ff"].slab(r["poly"], r["holes"], L["ff"] - 0.02, L["ff"], (mat, M.ceiling, M.paint))
+        for o, h in inset_rings(r["poly"], r["holes"], 0.005):
+            B["ff"].slab(o, h, L["ff"] - 0.02, L["ff"], (mat, M.ceiling, M.paint))
     for ring in plan["slabs"]["roof"]:
-        B["roof"].slab(ring["outer"], ring["holes"], L["roof"] - plan["slab"], L["roof"], (M.roofTile, M.ceiling, M.paint))
+        for o, h in inset_rings(ring["outer"], ring["holes"], 0.01):
+            B["roof"].slab(o, h, L["roof"] - plan["slab"], L["roof"], (M.roofTile, M.ceiling, M.paint))
         parapet(B["roof"], ring["outer"], L["roof"], L["roof"] + plan["parapet"], M)
 
     stair(B["gf"], plan, L["gf"], M)
@@ -1092,12 +1192,12 @@ def window_unit(b, g, w, a, bb_, ys, yh, M):
 
     rect(a, ys, bb_, ys + fw, mid - t, mid + t, M.frame)
     rect(a, yh - fw, bb_, yh, mid - t, mid + t, M.frame)
-    rect(a, ys, a + fw, yh, mid - t, mid + t, M.frame)
-    rect(bb_ - fw, ys, bb_, yh, mid - t, mid + t, M.frame)
+    rect(a, ys + fw, a + fw, yh - fw, mid - t, mid + t, M.frame)
+    rect(bb_ - fw, ys + fw, bb_, yh - fw, mid - t, mid + t, M.frame)
     n = max(1, round((bb_ - a) / 3))
     for i in range(1, n):
         u = a + (bb_ - a) * i / n
-        rect(u - fw / 2, ys, u + fw / 2, yh, mid - t, mid + t, M.frame)
+        rect(u - fw / 2, ys + fw, u + fw / 2, yh - fw, mid - t * 0.9, mid + t * 0.9, M.frame)
     rect(a + fw, ys + fw, bb_ - fw, yh - fw, mid - 0.02, mid + 0.02, M.glass, into=g)
     if ys > 0.5 + 1.5 or w["sill"] > 0.1:
         rect(a - 0.1, ys - 0.08, bb_ + 0.1, ys, c1 - 0.12, c2 + 0.12, M.granite)
@@ -1114,8 +1214,8 @@ def door_unit(b, o, y0, head, M, main):
         else:
             b.box(d1, y1, u1, d2, y2, u2, mat, xf)
 
-    rect(o["a"], y0, o["a"] + frame, head, c1 - 0.02, c2 + 0.02, M.teak)
-    rect(o["b"] - frame, y0, o["b"], head, c1 - 0.02, c2 + 0.02, M.teak)
+    rect(o["a"], y0, o["a"] + frame, head - frame, c1 - 0.02, c2 + 0.02, M.teak)
+    rect(o["b"] - frame, y0, o["b"], head - frame, c1 - 0.02, c2 + 0.02, M.teak)
     rect(o["a"], head - frame, o["b"], head, c1 - 0.02, c2 + 0.02, M.teak)
     leaves = 2 if main else 1
     lw = (w - 2 * frame) / leaves
@@ -1154,8 +1254,8 @@ def sliding_door(b, g, o, y0, head, M):
     for u1, u2, off in ((o["a"], o["a"] + w * 0.55, -0.07), (o["a"] + w * 0.45, o["b"], 0.07)):
         rect(u1, y0, u2, y0 + fw, mid + off - 0.05, mid + off + 0.05, M.frame)
         rect(u1, head - fw, u2, head, mid + off - 0.05, mid + off + 0.05, M.frame)
-        rect(u1, y0, u1 + fw, head, mid + off - 0.05, mid + off + 0.05, M.frame)
-        rect(u2 - fw, y0, u2, head, mid + off - 0.05, mid + off + 0.05, M.frame)
+        rect(u1, y0 + fw, u1 + fw, head - fw, mid + off - 0.05, mid + off + 0.05, M.frame)
+        rect(u2 - fw, y0 + fw, u2, head - fw, mid + off - 0.05, mid + off + 0.05, M.frame)
         rect(u1 + fw, y0 + fw, u2 - fw, head - fw, mid + off - 0.015, mid + off + 0.015, M.glass, into=g)
 
 
@@ -1177,7 +1277,7 @@ def glass_wall(b, g, gw, y0, y1, M, door_head):
     n = max(2, round((bb_ - a) / 3.5))
     for i in range(n + 1):
         u = a + (bb_ - a) * i / n
-        rect(u - 0.08, y0, u + 0.08, head, c - 0.1, c + 0.1, M.frame)
+        rect(u - 0.08, y0 + 0.15, u + 0.08, head - 0.15, c - 0.1, c + 0.1, M.frame)
     rect(a, y0, bb_, y0 + 0.15, c - 0.1, c + 0.1, M.frame)
     rect(a, head - 0.15, bb_, head, c - 0.1, c + 0.1, M.frame)
     rect(a, y0 + 0.15, bb_, head - 0.15, c - 0.02, c + 0.02, M.glass, into=g)
@@ -1200,30 +1300,18 @@ def railing(b, g, r, y0, M):
     n = max(1, round((bb_ - a) / 4))
     for i in range(n + 1):
         u = a + (bb_ - a) * i / n
-        rect(u - 0.06, y0, u + 0.06, y0 + h, c - 0.06, c + 0.06, M.steel)
+        rect(u - 0.06, y0, u + 0.06, y0 + h - 0.12, c - 0.06, c + 0.06, M.steel)
     rect(a, y0 + 0.15, bb_, y0 + h - 0.12, c - 0.02, c + 0.02, M.glass, into=g)
 
 
 def parapet(b, ring, y0, y1, M):
+    """a 4.5 in parapet just inside the roof's edge, with a coping that overhangs both sides by an inch: built as
+    one band polygon each, so corners never overlap"""
     t = 0.375
-    ring = clean_ring(ring)
-    area = sum(ring[i][0] * ring[(i + 1) % len(ring)][1] - ring[(i + 1) % len(ring)][0] * ring[i][1]
-               for i in range(len(ring)))
-    for i in range(len(ring)):
-        p, q = ring[i], ring[(i + 1) % len(ring)]
-        dx, dz = q[0] - p[0], q[1] - p[1]
-        ln = math.hypot(dx, dz)
-        if ln < 0.3:
-            continue
-        nx, nz = -dz / ln, dx / ln
-        if area < 0:
-            nx, nz = -nx, -nz
-        xs = [p[0], q[0], p[0] + nx * t, q[0] + nx * t]
-        zs = [p[1], q[1], p[1] + nz * t, q[1] + nz * t]
-        b.box(min(xs), y0, min(zs), max(xs), y1, max(zs), M.paint)
-        cx = [p[0] - nx * 0.08, q[0] - nx * 0.08, p[0] + nx * (t + 0.08), q[0] + nx * (t + 0.08)]
-        cz = [p[1] - nz * 0.08, q[1] - nz * 0.08, p[1] + nz * (t + 0.08), q[1] + nz * (t + 0.08)]
-        b.box(min(cx), y1, min(cz), max(cx), y1 + 0.15, max(cz), M.coping)
+    for o, h in ring_band(ring, -0.01, t):
+        b.slab(o, h, y0, y1, (None, None, M.paint))
+    for o, h in ring_band(ring, 0.07, t + 0.08):
+        b.slab(o, h, y1, y1 + 0.15, (M.coping, M.coping, M.coping))
 
 
 def stair_heights(plan):
@@ -1330,7 +1418,7 @@ def build_fixtures(plan, M, C, A):
                 A.place("calathea_orbifolia_01", V(x1 + 4.2, yy, z1 + 3.8), 0.5, c=C, scale=1.6)
             elif kind == "planter":
                 x1, z1, x2, z2 = f["r"]
-                S = [M.teakClad, M.teakClad, M.soil, M.ceiling, M.teakClad, M.teakClad]
+                S = [M.teakBoards, M.teakBoards, M.soil, M.ceiling, M.teakBoards, M.teakBoards]
                 b.box(x1, y0 - 0.5, z1, x2, y0 + 2.0, z2, S)
                 planter_flowers(A, C, x1, z1, x2, z2, y0 + 2.0)
     return b.finish()
