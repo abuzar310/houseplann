@@ -46,3 +46,5 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #cfd8e0; fon
   .lbl { font-size: 9.5px; padding: 2px 5px; }
   .lbl b { font-size: 10px; }
 }
+
+body.film #title, body.film #bar, body.film #info, body.film #walkhelp, body.film #pad, body.film #labels { display: none !important; }

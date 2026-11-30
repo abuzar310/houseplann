@@ -301,7 +301,7 @@ export function buildFurniture(plan, materials, floors) {
   add('roof', piece(28.0, plan.levels.roof + 9.6, 6.0, 0, waterTank()), piece(41.0, plan.levels.roof, 9.0, R, solar(3)));
 
   // ---------- models (loaded in the background)
-  loadModels().then(() => {
+  out.ready = loadModels().then(() => {
     for (const [k, y] of [['gf', GF], ['ff', FF]]) {
       const c = CEIL[y];
       add(k,
@@ -324,7 +324,7 @@ export function buildFurniture(plan, materials, floors) {
     add('ff',
       model('side_table_01', 7.4, FF, 25.4), model('side_table_01', 14.2, FF, 25.4), hang('ceiling_fan', 11.6, CEIL[FF], 30.0),
       model('modern_coffee_table_01', 56.6, FF, 27.1, R), model('modern_arm_chair_01', 57.5, FF, 21.2, 2.6),
-      model('outdoor_table_chair_set_01', 50.5, FF, 36.0), model('outdoor_table_chair_set_01', 12.0, FF, 38.2, 0, 0.85),
+      model('outdoor_table_chair_set_01', 46.6, FF, 37.0), model('outdoor_table_chair_set_01', 12.0, FF, 38.2, 0, 0.85),
       model('potted_plant_02', 44.4, FF, 38.8), model('potted_plant_02', 63.0, FF, 32.6), model('potted_plant_04', 24.4, FF, 19.8),
       model('potted_plant_02', 2.0, FF, 4.0), model('potted_plant_04', 2.0, FF, 17.6),
       model('modern_coffee_table_01', 55.2, FF, 12.6, 0, 0.9), model('potted_plant_02', 53.0, FF, 17.6),

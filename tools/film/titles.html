@@ -1,0 +1,108 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Film titles layer</title>
+<!-- The text layer of the walkthrough film, drawn on a transparent page and laid over the 3D frames.
+     One paused GSAP timeline; window.render(t, labels) seeks it, so every frame is exact. -->
+<style>
+  @font-face { font-family: "Fraunces"; src: url("fonts/Fraunces-600.ttf"); font-weight: 600; }
+  @font-face { font-family: "Fraunces"; src: url("fonts/Fraunces-700.ttf"); font-weight: 700; }
+  @font-face { font-family: "Inter"; src: url("fonts/Inter-400.ttf"); font-weight: 400; }
+  @font-face { font-family: "Inter"; src: url("fonts/Inter-600.ttf"); font-weight: 600; }
+  :root { --ink: #1f1a14; --paper: rgba(250, 246, 239, 0.9); --teak: #9a6a3a; --soft: #6b5d4f; }
+  html, body { margin: 0; width: 1920px; height: 1080px; background: transparent; overflow: hidden; }
+  .card { position: absolute; left: 96px; bottom: 92px; padding: 18px 26px 18px 24px; background: var(--paper);
+    border-left: 5px solid var(--teak); border-radius: 4px; opacity: 0; box-shadow: 0 10px 30px rgba(0,0,0,0.18); }
+  .card .k { font: 600 17px/1 Inter, sans-serif; letter-spacing: 0.16em; text-transform: uppercase; color: var(--teak); }
+  .card .v { font: 600 40px/1.15 Fraunces, Georgia, serif; color: var(--ink); margin-top: 8px; }
+  .card .s { font: 400 24px/1.3 Inter, sans-serif; color: var(--soft); margin-top: 6px; font-variant-numeric: tabular-nums; }
+  .hero { position: absolute; left: 96px; bottom: 96px; opacity: 0; color: #fff; text-shadow: 0 3px 18px rgba(0,0,0,0.45); }
+  .hero .v { font: 700 104px/1 Fraunces, Georgia, serif; letter-spacing: -0.01em; }
+  .hero .s { font: 600 30px/1.3 Inter, sans-serif; margin-top: 16px; letter-spacing: 0.02em; }
+  .hero .r { width: 120px; height: 4px; background: #e3b57a; margin-top: 22px; }
+  .lbl { position: absolute; transform: translate(-50%, -50%); padding: 6px 11px; border-radius: 6px; background: var(--paper);
+    font: 600 17px/1.2 Inter, sans-serif; color: var(--ink); text-align: center; white-space: nowrap; opacity: 0;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.14); }
+  .lbl span { display: block; font-weight: 400; font-size: 14px; color: var(--soft); font-variant-numeric: tabular-nums; }
+  .floorname { position: absolute; left: 96px; top: 84px; opacity: 0; color: #fff; text-shadow: 0 3px 16px rgba(0,0,0,0.5);
+    font: 700 64px/1 Fraunces, Georgia, serif; }
+  .floorname small { display: block; font: 600 24px/1.4 Inter, sans-serif; margin-top: 10px; }
+  .end { position: absolute; inset: 0; display: grid; place-items: center; opacity: 0; text-align: center; color: #fff;
+    text-shadow: 0 3px 20px rgba(0,0,0,0.55); }
+  .end .v { font: 700 96px/1 Fraunces, Georgia, serif; }
+  .end .s { font: 600 28px/1.5 Inter, sans-serif; margin-top: 18px; }
+  .end .u { font: 600 30px/1 Inter, sans-serif; margin-top: 26px; color: #f1cf9c; letter-spacing: 0.04em; }
+</style>
+</head>
+<body>
+<div class="hero" id="hero"><div class="v">Sri Afsar Residence</div><div class="s">Chitradurga · Ground + first floor · 64 × 40 ft plot</div><div class="r"></div></div>
+<div class="floorname" id="fl-ff">First floor<small>Every room at the size on the approved plan</small></div>
+<div class="floorname" id="fl-gf">Ground floor<small>Every room at the size on the approved plan</small></div>
+<div id="labels"></div>
+<div class="end" id="end"><div><div class="v">Sri Afsar Residence</div>
+  <div class="s">Rebuilt in 3D from the approved plans (Vinay Consultancy, option 01)</div>
+  <div class="u">houseplann.vercel.app</div></div></div>
+<script src="../../node_modules/gsap/dist/gsap.min.js"></script>
+<script>
+// shot timing (seconds) must match src/film.js; captions use the sizes written on the drawings
+const SHOT = {}; let t0 = 0;
+for (const [id, bars] of [["aerial",3],["street",2],["facade",2],["entry",3],["living",3],["dining",2],["stair",2],["walkway",2],
+  ["master",2],["sitting",2],["balcony",2],["dollhouse-ff",2],["dollhouse-gf",2],["night",2]]) { SHOT[id] = [t0, t0 + bars * 3]; t0 += bars * 3; }
+const CAPTIONS = {
+  street: ["Front", "Facing east, onto the road", "Parking for one car · main gate · porch with two steps"],
+  facade: ["Front", "Two-storey glass, teak fins", "Planter ledge over the living room"],
+  entry: ["Ground floor", "Foyer", "Double height · main door 6'-0\" wide"],
+  living: ["Ground floor", "Living room", "17'-0\" × 16'-7½\" · open to the first floor on both sides"],
+  dining: ["Ground floor", "Dining and island kitchen", "Dining 10'-0\" × 13'-7½\" · kitchen 10'-0\" × 11'-3\""],
+  stair: ["Ground floor", "Staircase", "U-shaped · 24 steps of 5½\" to the first floor"],
+  walkway: ["First floor", "Walkway over the living room", "5'-3\" wide, open to below on both sides"],
+  master: ["First floor", "Master bedroom", "12'-0\" × 16'-0\" · walk-in wardrobe and toilet"],
+  sitting: ["First floor", "Cubical sitting", "9'-9\" × 16'-0\" · three built-in seat steps"],
+  balcony: ["First floor", "Balcony", "20'-9\" × 8'-6\" · over the porch and parking"],
+};
+const tl = gsap.timeline({ paused: true, defaults: { duration: 0.6, ease: "power2.out" } });
+tl.fromTo("#hero", { opacity: 0, y: 24 }, { opacity: 1, y: 0, duration: 1.0 }, 0.8)
+  .to("#hero", { opacity: 0, y: -12, duration: 0.6, ease: "power2.in" }, SHOT.aerial[1] - 1.2);
+for (const [id, [k, v, s]] of Object.entries(CAPTIONS)) {
+  const el = document.createElement("div");
+  el.className = "card";
+  el.innerHTML = `<div class="k">${k}</div><div class="v">${v}</div><div class="s">${s}</div>`;
+  document.body.appendChild(el);
+  const [a, b] = SHOT[id];
+  tl.fromTo(el, { opacity: 0, x: -18 }, { opacity: 1, x: 0 }, a + 0.5)
+    .to(el, { opacity: 0, x: -8, duration: 0.4, ease: "power2.in" }, b - 0.6);
+}
+for (const f of ["ff", "gf"]) {
+  const [a, b] = SHOT["dollhouse-" + f];
+  tl.fromTo("#fl-" + f, { opacity: 0, y: 14 }, { opacity: 1, y: 0 }, a + 0.3).to("#fl-" + f, { opacity: 0, duration: 0.4 }, b - 0.5);
+}
+tl.fromTo("#end", { opacity: 0, scale: 0.985 }, { opacity: 1, scale: 1, duration: 1.2 }, SHOT.night[0] + 0.8);
+tl.set({}, {}, t0);
+
+const fmt = (ft) => { const inch = Math.round(ft * 24) / 2; const f = Math.floor(inch / 12); const i = inch - f * 12;
+  return `${f}'-${Number.isInteger(i) ? i : Math.floor(i) + "½"}"`; };
+const box = document.getElementById("labels");
+// labels: [{name, w, d, rect, x, y}] in 1920x1080 pixels, for the plan-view shots; faded in and out with the shot
+window.render = (t, labels = [], scale = 1) => {
+  tl.seek(t, false);
+  box.innerHTML = "";
+  const shot = Object.entries(SHOT).find(([, [a, b]]) => t >= a && t < b);
+  if (labels.length && shot) {
+    const [a, b] = shot[1];
+    const op = Math.max(0, Math.min(1, (t - a - 0.6) / 0.5, (b - 0.5 - t) / 0.4));
+    for (const l of labels) {
+      if (/Pool corridor|Pool deck|Under-stair|Kitchen passage/.test(l.name)) continue;
+      const d = document.createElement("div");
+      d.className = "lbl";
+      d.style.left = l.x / scale + "px"; d.style.top = l.y / scale + "px"; d.style.opacity = op;
+      d.innerHTML = `${l.name}<span>${fmt(l.w)} × ${fmt(l.d)}</span>`;
+      box.appendChild(d);
+    }
+  }
+};
+window.DURATION = t0;
+window.__ready = document.fonts.ready;
+</script>
+</body>
+</html>

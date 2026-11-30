@@ -230,4 +230,11 @@ renderer.setAnimationLoop(() => {
   labelRenderer.render(scene, cam);
 });
 
-window.__app = { THREE, scene, camera, ortho, controls, renderer, plan, floors, state, setFloor, setView, setNight, apply, env, M, walk };
+window.__app = { THREE, scene, camera, ortho, controls, renderer, plan, floors, state, setFloor, setView, setNight, apply, env, M, walk,
+  composer, gtao, furniture, colliders, nightLights, fill };
+
+// film mode (?film): a scripted camera rendered frame by frame for the walkthrough video
+if (new URLSearchParams(location.search).has('film')) {
+  const { setupFilm } = await import('./film.js');
+  setupFilm(window.__app);
+}
