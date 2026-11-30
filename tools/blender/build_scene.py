@@ -2,7 +2,8 @@
 """Sri Afsar Residence in Blender (Cycles): the house built from public/plan.json, styled ("modern, wood + stone"),
 lit by a physical sun and sky, and rendered as proof stills.
 
-Run with Blender's Python module (pip install bpy==5.2.5 into a Python 3.13 venv) or inside Blender 5.2:
+Run with Blender's Python module (pip install bpy==5.2.5 shapely into a Python 3.13 venv) or inside Blender 5.2
+(shapely installed into Blender's Python):
 
     python tools/blender/build_scene.py --shot living --res 960x540 --samples 64 --out OUT
     python tools/blender/build_scene.py --shot front  --res 1920x1080 --samples 256 --out OUT --blend OUT/house.blend
@@ -1900,9 +1901,9 @@ def style_exterior(plan, M, C, A, lights):
     nb.finish()
     # hedges inside the front compound wall
     hedge = MB("hedges", C)
-    hedge.box(0.3, 0.05, 38.9, 14.5, 3.0, 39.9, M.hedge)
-    hedge.box(25.6, 0.05, 38.4, 43.2, 2.6, 39.9, M.hedge)
-    hedge.box(48.7, 0.05, 38.6, 51.9, 2.2, 39.9, M.hedge)
+    hedge.box(0.3, 0.05, 38.9, 14.5, 4.8, 39.9, M.hedge)      # tall enough to show over the 3.5 ft wall
+    hedge.box(25.6, 0.05, 38.6, 43.2, 4.3, 39.9, M.hedge)
+    hedge.box(48.7, 0.05, 38.6, 51.9, 4.3, 39.9, M.hedge)
     ho = hedge.finish()
     md = ho.modifiers.new("sub", "SUBSURF")
     md.subdivision_type = "SIMPLE"
@@ -1911,13 +1912,17 @@ def style_exterior(plan, M, C, A, lights):
     tex.noise_scale = 0.12
     md = ho.modifiers.new("disp", "DISPLACE")
     md.texture = tex
-    md.strength = 0.06
+    md.strength = 0.12
     md.texture_coords = "GLOBAL"
     sm = ho.modifiers.new("smooth", "SMOOTH")
     sm.factor = 0.5
     sm.iterations = 3
     for p in ho.data.polygons:
         p.use_smooth = True
+    # a grass verge on the footpath along the plot
+    verge = MB("grass verge", C)
+    verge.box(-6, 0.4, 41.3, 70, 0.46, 43.4, [M.concrete, M.concrete, M.lawn, M.lawn, M.lawn, M.lawn])
+    verge.finish()
     # flowering shrubs in front of the hedges
     import random
     rnd = random.Random(5)
@@ -2153,7 +2158,7 @@ SHOTS = {
     # eye 1.2 m above the ground-floor finish, level camera (two-point perspective, lens shift for height);
     # solar time on 30 January (hour 8.0 solar = about 8:35 IST): sun 22.6 deg up, from the east-south-east
     "living": dict(pos=(33.5, 1.5 + 1.2 / FT, 19.4), look=(31.2, 1.5 + 1.2 / FT, 35.75), lens=20.0, shift_y=0.068,
-                   hour=8.0, exposure=-1.15, sun=None, sky=1.0, wb=4200),
+                   hour=8.0, exposure=-1.3, sun=None, sky=1.0, wb=4200),
     # from the far footpath, north-east of the plot, 0.9 m eye (low hero, brief 4.1; also keeps the sun's glint in the
     # upper glass behind the planter); low golden sun from behind the camera's left
     "front": dict(pos=(56.0, 0.4 + 0.9 / FT, 79.0), look=(42.0, 0.4 + 0.9 / FT, 36.0), lens=28.0, shift_y=0.17,
