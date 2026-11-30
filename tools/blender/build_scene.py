@@ -207,8 +207,8 @@ class Mats:
                         maps=("nor",))
 
     # ---- walls
-    def make_plaster(self):    # inside walls: warm white (reference brief)
-        return self.plaster_like("plaster warm white", hexc("#E6DFD2"), rough=0.92, normal=0.12)
+    def make_plaster(self):    # inside walls: light warm beige (owner, round 2)
+        return self.plaster_like("plaster light beige", hexc("#E8DCCA"), rough=0.92, normal=0.12)
 
     def make_paint(self):      # outside: warm-white textured paint
         return self.plaster_like("paint (outside)", hexc("#E8E1D4"), rough=0.88, normal=0.45, size=1.2)
@@ -217,7 +217,7 @@ class Mats:
         return self.plaster_like("paint warm grey", hexc("#B9AE9C"), rough=0.88, normal=0.45, size=1.2)
 
     def make_ceiling(self):
-        return self.plaster_like("ceiling", hexc("#F2EEE6"), rough=0.95, normal=0.05)
+        return self.plaster_like("ceiling", hexc("#F4EFE6"), rough=0.95, normal=0.05)
 
     def make_stone(self):      # dry-stack ledgestone, warm grey-brown
         return self.pbr("stone cladding", self.T("castle_wall_slates"), 1.3, normal=1.6,
@@ -265,7 +265,9 @@ class Mats:
         cx = math("ADD", sep.outputs["X"], math("MULTIPLY", rnd, 3.7))
         cy = math("ADD", sep.outputs["Y"], math("MULTIPLY", rnd2, 0.16))
         comb = nt.nodes.new("ShaderNodeCombineXYZ")
-        L(math("DIVIDE", cx, 0.7), comb.inputs["X"])
+        # only the photo's straight-grained band (x 0.22-0.58 of the width) is used, mirrored back and forth,
+        # so the two knots never show and never repeat
+        L(math("ADD", math("PINGPONG", math("DIVIDE", cx, 1.4), 0.36), 0.22), comb.inputs["X"])
         L(math("DIVIDE", cy, 0.7 * 405 / 1024), comb.inputs["Y"])
         d = nt.nodes.new("ShaderNodeTexImage")
         d.image = self.image(self.T("teak") / "teak-face.jpg")
@@ -510,6 +512,68 @@ class Mats:
         return self.pbr("stone warm grey", self.T("marble_01"), 2.6, rough=0.28, normal=0.5, ao=0.3, coat=0.15,
                         remap=("#8A8378", "#BDB6AA", 0.27, 0.44))
 
+    def make_sage(self):       # the trend accent: muted grey-green paint (#9AA58A)
+        return self.plaster_like("sage paint", hexc("#9AA58A"), rough=0.88, normal=0.12)
+
+    def make_sageVelvet(self):
+        return self.cloth("sage velvet", hexc("#7E8A70"), folder="velour_velvet", size=0.45, normal=0.4, sheen=0.5,
+                          rough=0.8)
+
+    def make_sageBoucle(self):
+        return self.cloth("sage boucle", hexc("#9AA58A"), folder="curly_teddy_natural", size=0.2, normal=1.0, sheen=0.5,
+                          rough=0.95)
+
+    def make_sageShutter(self):    # satin lacquered kitchen shutters
+        return self.principled("sage shutters", hexc("#97A287"), 0.38, **{"Coat Weight": 0.15, "Coat Roughness": 0.3})[0]
+
+    def make_terracotta(self):
+        return self.cloth("terracotta linen", hexc("#A65A3A"), folder="rough_linen", size=0.35, normal=0.7, sheen=0.4,
+                          rough=0.9)
+
+    def make_beigeLinen(self):
+        return self.cloth("beige linen", hexc("#CDBFA8"), folder="rough_linen", size=0.35, normal=0.7, sheen=0.4, rough=0.9)
+
+    def make_ivoryBoucle(self):
+        return self.cloth("ivory boucle", hexc("#E6DCCB"), folder="curly_teddy_natural", size=0.2, normal=1.1, sheen=0.5,
+                          rough=0.95)
+
+    def make_bedLinen(self):
+        return self.cloth("bed linen white", hexc("#EEE8DE"), folder="rough_linen", size=0.3, normal=0.5, sheen=0.3,
+                          rough=0.9)
+
+    def make_rugTaupe(self):   # a mid-taupe wool rug that reads against the light stone floor
+        return self.cloth("rug taupe", hexc("#8E8172"), folder="poly_wool_herringbone", size=0.45, normal=1.3, sheen=0.4,
+                          rough=0.97)
+
+    def make_rugBorder(self):
+        return self.cloth("rug border", hexc("#E3D9C7"), folder="poly_wool_herringbone", size=0.45, normal=1.0, sheen=0.4,
+                          rough=0.97)
+
+    def make_rugIvory(self):
+        return self.cloth("rug ivory", hexc("#DDD2BF"), folder="curly_teddy_natural", size=0.3, normal=1.2, sheen=0.3,
+                          rough=0.97)
+
+    def make_quartz(self):
+        """light warm quartz with faint veins, honed-satin (island top, counters, backsplash)"""
+        m, nt, b = self.principled("quartz", hexc("#E2DCD2"), 0.22)
+        L = nt.links.new
+        tc = nt.nodes.new("ShaderNodeTexCoord")
+        wave = nt.nodes.new("ShaderNodeTexWave")
+        wave.inputs["Scale"].default_value = 0.8
+        wave.inputs["Distortion"].default_value = 18.0
+        wave.inputs["Detail"].default_value = 6.0
+        L(tc.outputs["Object"], wave.inputs["Vector"])
+        ramp = nt.nodes.new("ShaderNodeValToRGB")
+        ramp.color_ramp.elements[0].position = 0.0
+        ramp.color_ramp.elements[0].color = (*hexc("#B8B0A4"), 1)
+        ramp.color_ramp.elements[1].position = 0.035
+        ramp.color_ramp.elements[1].color = (*hexc("#E2DCD2"), 1)
+        L(wave.outputs["Fac"], ramp.inputs[0])
+        L(ramp.outputs[0], b.inputs["Base Color"])
+        b.inputs["Coat Weight"].default_value = 0.2
+        b.inputs["Coat Roughness"].default_value = 0.12
+        return m
+
     def make_travertine(self):     # honed grey-beige stone #8E887A
         return self.pbr("honed stone", self.T("marble_01"), 1.2, rough=0.42, normal=0.8,
                         remap=("#7A7366", "#A49D8E", 0.27, 0.44))
@@ -579,36 +643,46 @@ class Mats:
     def make_stem(self):
         return self.principled("stem", (0.12, 0.16, 0.05), 0.6)[0]
 
-    def make_canvasArt(self):
-        """An abstract canvas in the house palette: warm ochre and charcoal fields with brushy edges."""
-        m, nt, b = self.principled("art canvas", rough=0.85)
+    def art(self, name, colors, seed=0.0, scale=6.0, tilt=0.18, axis="Y"):
+        """an abstract canvas in the house palette: soft-edged colour fields (UV 0..1 over the canvas)"""
+        m, nt, b = self.principled(name, rough=0.85)
         L = nt.links.new
         tc = nt.nodes.new("ShaderNodeTexCoord")
         sep = nt.nodes.new("ShaderNodeSeparateXYZ")
         L(tc.outputs["UV"], sep.inputs[0])
         nz = nt.nodes.new("ShaderNodeTexNoise")
-        nz.inputs["Scale"].default_value = 6.0
+        nz.noise_dimensions = "4D"
+        nz.inputs["W"].default_value = seed
+        nz.inputs["Scale"].default_value = scale
         nz.inputs["Detail"].default_value = 8.0
         L(tc.outputs["UV"], nz.inputs["Vector"])
         add = nt.nodes.new("ShaderNodeMath")
         add.operation = "MULTIPLY_ADD"
         L(nz.outputs["Fac"], add.inputs[0])
-        add.inputs[1].default_value = 0.18
-        L(sep.outputs["Y"], add.inputs[2])
+        add.inputs[1].default_value = tilt
+        L(sep.outputs[axis], add.inputs[2])
         ramp = nt.nodes.new("ShaderNodeValToRGB")
         cr = ramp.color_ramp
         cr.interpolation = "CONSTANT"
-        cr.elements[0].position = 0.0
-        cr.elements[0].color = (0.05, 0.045, 0.04, 1)
-        cr.elements[1].position = 0.38
-        cr.elements[1].color = (0.42, 0.2, 0.07, 1)
-        e = cr.elements.new(0.62)
-        e.color = (0.75, 0.68, 0.56, 1)
-        e = cr.elements.new(0.82)
-        e.color = (0.55, 0.42, 0.3, 1)
+        for i, (pos, hx) in enumerate(colors):
+            e = cr.elements[i] if i < 2 else cr.elements.new(pos)
+            e.position = pos
+            e.color = (*hexc(hx), 1)
         L(add.outputs[0], ramp.inputs[0])
         L(ramp.outputs[0], b.inputs["Base Color"])
         return m
+
+    def make_canvasArt(self):      # warm neutrals with a terracotta and a sage field
+        return self.art("art canvas", [(0.0, "#3B3530"), (0.36, "#A0623F"), (0.5, "#D9CBB4"), (0.72, "#8F9A84"),
+                                       (0.86, "#E6DCCB")])
+
+    def make_canvasArt2(self):
+        return self.art("art canvas 2", [(0.0, "#E9E0D0"), (0.42, "#C9B79C"), (0.6, "#6B5A48"), (0.7, "#E9E0D0"),
+                                         (0.9, "#9AA58A")], seed=3.7, scale=3.0, tilt=0.6, axis="X")
+
+    def make_canvasArt3(self):
+        return self.art("art canvas 3", [(0.0, "#DCCFBB"), (0.3, "#B9A88E"), (0.55, "#ECE4D6"), (0.75, "#A65A3A"),
+                                         (0.8, "#ECE4D6")], seed=7.1, scale=2.2, tilt=0.4)
 
     def emit(self, name, kelvin=2700, strength=10.0, visible_color=None):
         m, nt, out = self.new(name)
@@ -1517,8 +1591,10 @@ def pbox(name, x1, y1, z1, x2, y2, z2, mat, C, **kw):
                 mat, C, **kw)
 
 
-def pcyl(name, x, y0, z, r_ft, h_ft, mat, C, **kw):
-    """a vertical cylinder standing on plan (x, y0, z), radius and height in feet"""
+def pcyl(name, x, y0, z, r_ft, h_ft, mat, C, top_ft=None, **kw):
+    """a vertical cylinder standing on plan (x, y0, z), radius (bottom) and height in feet; top_ft = top radius"""
+    if top_ft is not None:
+        kw["r2"] = top_ft * FT
     return cyl(name, r_ft * FT, h_ft * FT, V(x, y0 + h_ft / 2, z), mat, C, **kw)
 
 
@@ -1646,15 +1722,15 @@ def style_living(plan, M, C, A, lights):
     tr.finish()
 
     # ---- wool rug (about 3.2 x 3.4 m), L-sofa, round coffee tables at two heights
-    pbox("rug", 28.3, y, 24.4, 38.9, y + 0.06, 34.6, M.rug, C, bevel=0.006, segs=2, smooth=False)
+    rug(C, M, 28.1, y, 23.9, 39.1, 34.4)
     sofa(C, M, y)
-    soft("pouf", 36.0, y + 0.06, 32.6, 37.6, y + 1.35, 34.2, M.teddy, C, r=0.12)
-    pcyl("coffee table stone", 34.5, y + 0.06, 29.9, 1.05, 1.2, M.travertine, C, bevel=0.01)
-    pcyl("coffee table teak", 32.5, y + 0.06, 30.9, 0.8, 0.95, M.teak, C, bevel=0.008)
-    books(C, M, V(34.3, y + 1.26, 29.4), 0.4, n=3)
-    A.place("ceramic_vase_02", V(34.8, y + 1.26, 30.3), 0, c=C, scale=0.9)
-    flowers(C, M, V(34.8, y + 1.26, 30.3) + Vector((0, 0, 0.29)))
-    A.place("ceramic_vase_04", V(32.5, y + 1.01, 30.9), 0.3, c=C, scale=0.7)
+    soft("pouf", 30.0, y + 0.06, 32.2, 31.6, y + 1.35, 33.8, M.ivoryBoucle, C, r=0.12)
+    pcyl("coffee table stone", 33.8, y + 0.08, 29.3, 1.05, 1.2, M.travertine, C, bevel=0.01)
+    pcyl("coffee table teak", 31.9, y + 0.08, 30.6, 0.8, 0.95, M.teak, C, bevel=0.008)
+    books(C, M, V(33.6, y + 1.28, 28.8), 0.4, n=3)
+    A.place("ceramic_vase_02", V(34.1, y + 1.28, 29.7), 0, c=C, scale=0.9)
+    flowers(C, M, V(34.1, y + 1.28, 29.7) + Vector((0, 0, 0.29)))
+    A.place("ceramic_vase_04", V(31.9, y + 1.03, 30.6), 0.3, c=C, scale=0.7)
 
     # ---- cognac leather lounge chair facing the sofa, black arc floor lamp over it, stone side table
     A.place("mid_century_lounge_chair", V(29.8, y, 27.4), math.radians(205), c=C)
@@ -1744,26 +1820,69 @@ def soft(name, x1, y1, z1, x2, y2, z2, mat, C, r=0.06):
     return pbox(name, x1, y1, z1, x2, y2, z2, mat, C, bevel=r, segs=2, sub=2)
 
 
+def rug(C, M, x1, y, z1, x2, z2, border=0.55):
+    """a flat-woven wool rug: taupe field with a cream border, so it reads against a light floor (plan feet)"""
+    pbox("rug border", x1, y, z1, x2, y + 0.05, z2, M.rugBorder, C, bevel=0.006, segs=2, smooth=False)
+    pbox("rug field", x1 + border, y, z1 + border, x2 - border, y + 0.06, z2 - border, M.rugTaupe, C, bevel=0.004, segs=1,
+         smooth=False)
+
+
 def sofa(C, M, y):
-    """a low modular sofa facing the TV wall (south), its back to the foyer opening; plan feet"""
-    s = M.sofa
-    xb, xf = 41.2, 38.0          # back edge (north), front edge
-    z0, z1 = 24.6, 33.4          # the two arm ends
+    """an L-shaped sectional in sage velvet: the main run faces the TV wall (south) with its back to the foyer
+    opening; a chaise at the glass end projects toward the TV. Plan feet."""
+    s = M.sageVelvet
+    xb, xf = 41.2, 38.0          # main run: back edge (north), front edge
+    z0, z1 = 24.6, 33.4          # arm end, chaise end
+    xc = 34.6                    # chaise front
+    zc = 30.6                    # chaise inner side
     base_top = y + 0.95
+    st, bt = base_top + 0.45, base_top + 1.35
     pbox("sofa plinth", xf + 0.15, y, z0 + 0.15, xb - 0.15, y + 0.4, z1 - 0.15, M.black, C, bevel=0.004, segs=1, smooth=False)
+    pbox("chaise plinth", xc + 0.15, y, zc + 0.15, xf + 0.2, y + 0.4, z1 - 0.15, M.black, C, bevel=0.004, segs=1, smooth=False)
     soft("sofa base", xf, y + 0.35, z0, xb, base_top, z1, s, C, r=0.05)
-    zs = [z0 + 0.6 + i * (z1 - z0 - 1.2) / 3 for i in range(4)]
-    for i in range(3):
-        soft(f"seat {i}", xf + 0.05, base_top - 0.05, zs[i] + 0.03, xb - 0.8, base_top + 0.45, zs[i + 1] - 0.03, s, C)
-    soft("back", xb - 0.8, base_top - 0.05, z0 + 0.6, xb, base_top + 1.35, z1 - 0.6, s, C, r=0.1)
-    soft("arm a", xf, base_top - 0.05, z0, xb, base_top + 0.95, z0 + 0.6, s, C, r=0.1)
-    soft("arm b", xf, base_top - 0.05, z1 - 0.6, xb, base_top + 0.95, z1, s, C, r=0.1)
-    ct = base_top + 0.45 + 0.75
+    soft("chaise base", xc, y + 0.35, zc, xf + 0.1, base_top, z1, s, C, r=0.05)
+    soft("arm", xf, base_top - 0.05, z0, xb, base_top + 0.95, z0 + 0.6, s, C, r=0.1)
+    soft("chaise arm", xc, base_top - 0.05, z1 - 0.55, xb - 0.75, base_top + 0.7, z1, s, C, r=0.1)
+    soft("back", xb - 0.8, base_top - 0.05, z0 + 0.6, xb, bt, z1, s, C, r=0.1)
+    zs = [z0 + 0.6, z0 + 3.6, zc]
+    for i in range(2):
+        soft(f"seat {i}", xf + 0.05, base_top - 0.05, zs[i] + 0.03, xb - 0.8, st, zs[i + 1] - 0.03, s, C)
+    soft("chaise seat", xc + 0.05, base_top - 0.05, zc + 0.03, xb - 0.8, st, z1 - 0.58, s, C)
     lean = math.radians(72)
-    for i, (pz, mat, rz) in enumerate(((z0 + 1.4, M.velvetOchre, 0.12), (z0 + 2.8, M.teddy, -0.08), (z1 - 2.6, M.velvetOlive, 0.1),
-                                       (z1 - 1.3, M.teddy, -0.15))):
+    ct = st + 0.75
+    for i, (pz, mat, rz) in enumerate(((z0 + 1.3, M.ivoryBoucle, 0.12), (z0 + 4.4, M.terracotta, -0.08),
+                                       (z0 + 5.7, M.beigeLinen, 0.1), (z1 - 1.3, M.ivoryBoucle, -0.15))):
         pillow(f"cushion {i}", 1.6 * FT, 1.6 * FT, 0.16, V(xb - 1.05, ct, pz), (lean, 0, rz), mat, C)
-    throw(C, M, (xf + xb) / 2 - 0.4, base_top + 0.95, z0 + 0.3, 2.2)
+    # a knitted throw over the chaise's arm, lying on the seat and falling to the floor on the glass side
+    at = base_top + 0.7
+    throw_profile(C, M, [(zc + 0.9, st + 0.04), (z1 - 0.7, st + 0.06), (z1 - 0.58, at - 0.1), (z1 - 0.45, at + 0.05),
+                         (z1 - 0.1, at + 0.06), (z1 + 0.04, at - 0.2), (z1 + 0.07, at - 0.9), (z1 + 0.1, y + 0.6)],
+                  (xc + xf) / 2 - 0.3, 2.0, along_x=True)
+
+
+def throw_profile(C, M, pts, zc, width, along_x=False):
+    """a knit throw: a draped profile (u, y) swept across `width` feet. The profile's u is plan x and the sweep runs
+    along plan z centred on zc; with along_x the profile's u is plan z and the sweep runs along plan x centred on zc."""
+    bm = bmesh.new()
+    rows = []
+    for k, ww in enumerate((zc - width / 2, zc - width / 6, zc + width / 6, zc + width / 2)):
+        sag = 0.03 if k in (1, 2) else 0.0
+        row = []
+        for i, (pu, py) in enumerate(pts):
+            yy = py - sag * (0.5 if i in (0, len(pts) - 1) else 1)
+            row.append(bm.verts.new(V(ww, yy, pu) if along_x else V(pu, yy, ww)))
+        rows.append(row)
+    for a, b in zip(rows, rows[1:]):
+        for i in range(len(pts) - 1):
+            bm.faces.new((a[i], a[i + 1], b[i + 1], b[i]))
+    ob = mesh_obj("throw", bm, [M.knit], C, smooth=True)
+    box_uv(ob.data)
+    sol = ob.modifiers.new("thick", "SOLIDIFY")
+    sol.thickness = 0.015
+    sol.offset = 1.0
+    sub = ob.modifiers.new("soft", "SUBSURF")
+    sub.levels = sub.render_levels = 2
+    return ob
 
 
 def throw(C, M, xc, ytop, zc, width_ft):
@@ -1853,33 +1972,282 @@ def floor_lamp(C, M, lights, base):
     lights.point("floor lamp", top + Vector((0, 0, 0.1)), watts=4, kelvin=2700, radius=0.05)
 
 
-# ------------------------------------------------------------------------------------------------- other rooms (port)
-def port_furniture(plan, M, C, A):
-    """The app's furniture for the rooms the stills see past (dining, foyer), built the same way (plan feet)."""
-    GF = plan["levels"]["gf"]
+# ------------------------------------------------------------------------------------------------- master bedroom
+def style_master(plan, M, C, A, lights):
+    """The first-floor master bedroom (plan x 13.125-25.125, z 2.75-18.75): beige walls, a sage wall behind the bed
+    with an upholstered channel headboard and art, a teak platform bed, floating teak bedside tables with opal pendants,
+    a teak wardrobe on the east wall, a tray ceiling with a cove, sheer + drape curtains, an ivory rug, a bench at the
+    foot of the bed, books, branches, plants. Plan feet."""
+    y = plan["levels"]["ff"]                         # 12.5
+    c = plan["levels"]["roof"] - plan["slab"]        # 23.0
+    x0, x1, z0, z1 = 13.125, 25.125, 2.75, 18.75
+    # sage accent wall behind the bed (a paint layer on the north wall)
+    pbox("sage wall", x1 - 0.02, y, z0 + 0.01, x1, c - 0.01, z1 - 0.01, M.sage, C, bevel=0.0, smooth=False)
+    # upholstered channel headboard, beige boucle, on a teak base rail
+    zc = 10.0
+    hz0, hz1 = zc - 4.0, zc + 4.0
+    n = 8
+    for i in range(n):
+        za = hz0 + (hz1 - hz0) * i / n
+        soft(f"headboard channel {i}", x1 - 0.42, y + 0.9, za + 0.02, x1 - 0.06, y + 5.1, za + (hz1 - hz0) / n - 0.02,
+             M.ivoryBoucle, C, r=0.1)
+    pbox("headboard rail", x1 - 0.12, y + 0.6, hz0 - 0.1, x1 - 0.02, y + 5.25, hz1 + 0.1, M.teak, C, bevel=0.004, segs=1,
+         smooth=False)
+    # art above the headboard
+    pbox("bed art frame", x1 - 0.1, y + 5.9, zc - 2.6, x1 - 0.02, y + 8.5, zc + 2.6, M.teak, C, bevel=0.004, segs=1, smooth=False)
+    art = pbox("bed art", x1 - 0.12, y + 6.0, zc - 2.5, x1 - 0.1, y + 8.4, zc + 2.5, M.canvasArt2, C, bevel=0.0, smooth=False)
+    uv_fit(art)
+    # teak platform bed (king), mattress, duvet, pillows, a throw across the foot
+    bx0, bx1, bz0, bz1 = 18.3, x1 - 0.42, zc - 3.15, zc + 3.15
+    pbox("bed plinth", bx0 + 0.3, y, bz0 + 0.3, bx1 - 0.3, y + 0.5, bz1 - 0.3, M.black, C, bevel=0.004, segs=1, smooth=False)
+    pbox("bed frame", bx0, y + 0.45, bz0, bx1, y + 1.05, bz1, M.teak, C, bevel=0.01, segs=2, smooth=False)
+    soft("mattress", bx0 + 0.1, y + 1.0, bz0 + 0.12, bx1 - 0.05, y + 1.8, bz1 - 0.12, M.bedLinen, C, r=0.08)
+    soft("duvet", bx0 - 0.05, y + 1.72, bz0 - 0.02, bx1 - 1.9, y + 1.98, bz1 + 0.02, M.bedLinen, C, r=0.12)
+    soft("duvet fold", bx1 - 2.4, y + 1.9, bz0 + 0.05, bx1 - 1.75, y + 2.12, bz1 - 0.05, M.bedLinen, C, r=0.1)
+    throw_profile(C, M, [(bx0 + 0.15, y + 1.98), (bx0 - 0.05, y + 1.85), (bx0 - 0.12, y + 1.2)], zc, 6.9)
+    soft("bed runner", bx0 + 0.3, y + 1.97, bz0 - 0.1, bx0 + 1.6, y + 2.05, bz1 + 0.1, M.knit, C, r=0.03)
+    lean = math.radians(68)
+    for i, (pz, mat, w, h, t) in enumerate(((zc - 1.6, M.bedLinen, 2.4, 1.7, 0.22), (zc + 1.6, M.bedLinen, 2.4, 1.7, 0.22),
+                                           (zc - 1.5, M.beigeLinen, 2.0, 1.9, 0.2), (zc + 1.5, M.beigeLinen, 2.0, 1.9, 0.2))):
+        px = bx1 - 0.55 if mat is M.bedLinen else bx1 - 0.35
+        pillow(f"bed pillow {i}", w * FT, h * FT, t, V(px if mat is M.beigeLinen else px - 0.25, y + 2.3 + h / 2 * 0.9, pz),
+               (lean, 0, 0), mat, C)
+    pillow("bed cushion sage", 1.4 * FT, 1.4 * FT, 0.16, V(bx1 - 1.25, y + 2.6, zc - 0.55), (lean, 0, 0.08), M.sageBoucle, C)
+    pillow("bed lumbar", 1.8 * FT, 0.9 * FT, 0.14, V(bx1 - 1.45, y + 2.35, zc + 0.6), (lean, 0, -0.05), M.terracotta, C)
+    # floating teak bedside tables, opal pendants on long drops, books, branches, a plant
+    for side, (za, zb) in enumerate(((bz0 - 2.0, bz0 - 0.35), (bz1 + 0.35, bz1 + 2.0))):
+        pbox(f"bedside {side}", x1 - 1.55, y + 1.5, za, x1 - 0.02, y + 2.15, zb, M.teak, C, bevel=0.006, segs=2, smooth=False)
+        emissive_strip(f"bedside glow {side}", V(x1 - 0.8, y + 1.48, za + 0.15), V(x1 - 0.8, y + 1.48, zb - 0.15), 0.03, M.led, C,
+                       normal=(0, 0, -1))
+        zm = (za + zb) / 2
+        sphere(f"bed pendant {side}", 0.55 * FT / 2, V(x1 - 0.9, y + 4.6, zm), M.opal, C)
+        pcyl(f"bed pendant cap {side}", x1 - 0.9, y + 4.6 + 0.24, zm, 0.1, 0.14, M.brass, C, verts=24)
+        cyl(f"bed pendant cord {side}", 0.002, (c - y - 4.9) * FT, V(x1 - 0.9, (y + 4.9 + c) / 2, zm), M.black, C, verts=6,
+            smooth=False)
+        top = y + 2.15
+        if side == 0:
+            books(C, M, V(x1 - 0.8, top, zm - 0.1), 0.2, n=2)
+            A.place("ceramic_vase_04", V(x1 - 0.7, top, zm + 0.45), 0, c=C, scale=0.9)
+            branches(C, M, V(x1 - 0.7, top, zm + 0.45) + Vector((0, 0, 0.3)))
+        else:
+            books(C, M, V(x1 - 0.85, top, zm + 0.2), -0.3, n=3)
+            pot(C, M, V(x1 - 0.75, top, zm - 0.35), 0.1, 0.16, M.ceramicT)
+            A.place("fern_02", V(x1 - 0.75, top + 0.15, zm - 0.35), 0.4, c=C, scale=0.35, variant="_b")
+    # ivory rug under the bed, bench at the foot
+    pbox("bedroom rug", 15.4, y, zc - 4.7, 23.8, y + 0.05, zc + 4.7, M.rugIvory, C, bevel=0.006, segs=2, smooth=False)
+    pbox("bench frame", 16.7, y + 1.2, zc - 2.1, 17.9, y + 1.35, zc + 2.1, M.teak, C, bevel=0.006, segs=2, smooth=False)
+    for zz in (zc - 1.9, zc + 1.75):
+        for xx in (16.8, 17.65):
+            pbox("bench leg", xx, y, zz, xx + 0.15, y + 1.2, zz + 0.15, M.teak, C, bevel=0.003, segs=1, smooth=False)
+    soft("bench cushion", 16.72, y + 1.33, zc - 2.05, 17.88, y + 1.62, zc + 2.05, M.beigeLinen, C, r=0.08)
+    books(C, M, V(17.3, y + 1.62, zc + 1.2), 0.3, n=2)
+    # teak wardrobe on the east wall, x 14.9 .. 21.9, with long black pulls
+    wz = z1 - 2.05
+    pbox("wardrobe", 14.9, y, wz, 21.9, y + 8.4, z1, M.teak, C, bevel=0.005, segs=1, smooth=False)
+    pbox("wardrobe plinth", 14.95, y, wz - 0.02, 21.85, y + 0.3, wz + 0.1, M.black, C, bevel=0.0, smooth=False)
+    for i in range(1, 4):
+        xx = 14.9 + 7.0 * i / 4
+        pbox("wardrobe joint", xx - 0.015, y + 0.3, wz - 0.01, xx + 0.015, y + 8.4, wz + 0.02, M.black, C, bevel=0.0, smooth=False)
+        pbox("wardrobe pull", xx - 0.12, y + 3.0, wz - 0.06, xx - 0.06, y + 5.2, wz, M.black, C, bevel=0.003, segs=1)
+    # tray ceiling with a cove, spots
+    fc = MB("bedroom tray ceiling", C)
+    band, d0, d1 = 1.6, c - 0.75, c - 0.5
+    # four bands that meet without overlapping (overlapping coplanar faces render black)
+    for (a1, b1, a2, b2) in ((x0, z0, x1, z0 + band), (x0, z1 - band, x1, z1), (x0, z0 + band, x0 + band, z1 - band),
+                             (x1 - band, z0 + band, x1, z1 - band)):
+        fc.box(a1 + 0.01, d0, b1 + 0.01, a2 - 0.01, d1, b2 - 0.01, M.ceiling)
+    fc.finish()
+    e = band + 0.08
+    for (xa, za, xb, zb) in ((x0 + e, z0 + e, x1 - e, z0 + e), (x0 + e, z1 - e, x1 - e, z1 - e), (x0 + e, z0 + e, x0 + e, z1 - e),
+                             (x1 - e, z0 + e, x1 - e, z1 - e)):
+        emissive_strip("bedroom cove", V(xa, d1 + 0.01, za), V(xb, d1 + 0.01, zb), 0.025, M.led, C, normal=(0, 0, 1))
+    lens = M.emit("spot lens", 3000, 60.0)
+    for i, (sx, sz) in enumerate(((x0 + 0.8, 7.0), (x0 + 0.8, 14.0), (20.0, z1 - 0.8), (20.0, z0 + 0.8))):
+        pcyl(f"bedroom spot {i}", sx, d0 - 0.03, sz, 0.12, 0.03, lens, C, verts=20)
+        lights.spot(f"bedroom spot {i}", V(sx, d0 - 0.15, sz), (0, 0, -1), watts=45, kelvin=3000, angle=35, blend=0.5, radius=0.015)
+    # sheer + drape curtains on the rear window (west wall, z = 2.75)
+    curtain(C, "bedroom sheer", M.sheer, 15.5, 20.0, 3.05, y + 0.05, c - 0.55, amp=0.08, wave=0.4)
+    curtain(C, "bedroom drape a", M.drape, 13.4, 15.6, 3.25, y + 0.03, c - 0.55, amp=0.15, wave=0.6)
+    curtain(C, "bedroom drape b", M.drape, 22.2, 24.0, 3.25, y + 0.03, c - 0.55, amp=0.15, wave=0.6)
+    tr = MB("bedroom curtain track", C)
+    tr.box(13.3, c - 0.6, 2.9, 24.4, c - 0.52, 3.4, M.black)
+    tr.finish()
+    # a plant in the corner by the window, a lounge chair would crowd the room: a plant and a floor vase
+    pot(C, M, V(23.9, y, 4.0), 0.22, 0.5, M.potStone)
+    A.place("pachira_aquatica_01", V(23.9, y + 1.64, 4.0), 1.2, c=C, height=1.2, variant="leaves_c")
+    # outside the rear window: a tree in the back yard (seen through the sheer)
+    A.place("island_tree_02", V(23.0, 0.0, -11.0), 2.6, c=C, scale=1.6)
+
+
+def branches(C, M, top, n=5, h=(0.3, 0.5)):
+    """a few bare, slightly crooked branches with tiny leaves, standing in a vase whose mouth is at `top`"""
+    import random
+    rnd = random.Random(int(top.x * 100) % 997)
+    top = Vector(top)
+    for i in range(n):
+        a = rnd.uniform(0, 6.28)
+        p = top.copy()
+        length = rnd.uniform(*h)
+        lean = rnd.uniform(0.15, 0.45)
+        for k in range(4):
+            d = Vector((math.cos(a) * lean, math.sin(a) * lean, 1.0)).normalized() * (length / 4)
+            d += Vector((rnd.uniform(-0.03, 0.03), rnd.uniform(-0.03, 0.03), 0))
+            q = p + d
+            seg = cyl(f"branch {i}.{k}", 0.004 * (1 - k * 0.2), d.length, (p + q) / 2, M.pot, C, verts=6, smooth=False)
+            seg.rotation_euler = d.to_track_quat("Z", "Y").to_euler()
+            if k >= 1:
+                for j in range(2):
+                    leaf = sphere(f"twig leaf {i}.{k}.{j}", 0.018, q + Vector((rnd.uniform(-0.03, 0.03), rnd.uniform(-0.03, 0.03), 0)),
+                                  M.leaf, C, scale=(1.0, 0.45, 0.12), seg=8)
+                    leaf.rotation_euler = (rnd.uniform(0, 1), 0, rnd.uniform(0, 6.28))
+            p = q
+            a += rnd.uniform(-0.6, 0.6)
+
+
+# ------------------------------------------------------------------------------------------------- dining + kitchen
+def style_kitchen(plan, M, C, A, lights):
+    """Ground-floor dining (plan x 15.125-25.125, z 19.125-32.75) and island kitchen (x 4.75-14.75, z 24.5-35.75):
+    beige walls, sage lacquered shutters, light quartz tops and backsplash, a teak island base, brass dome pendants
+    over the island, a linear pendant over the teak table, upholstered sand chairs, a taupe rug, styled counters."""
+    y = plan["levels"]["gf"]                         # 1.5
+    c = plan["levels"]["ff"] - plan["slab"]          # 12.0
+    sage, q = M.sageShutter, M.quartz
+    # ---- south run (under the high window) and front run (along the front wall), sage shutters, quartz top
+    runs = [("south", 4.75, 24.6, 6.75, 35.75), ("front", 6.75, 33.75, 13.9, 35.75)]
+    for name, xa, za, xb, zb in runs:
+        pbox(f"{name} plinth", xa, y, za, xb - 0.12, y + 0.33, zb, M.black, C, bevel=0.0, smooth=False)
+        pbox(f"{name} base", xa, y + 0.33, za, xb, y + 2.85, zb, sage, C, bevel=0.004, segs=1, smooth=False)
+        pbox(f"{name} top", xa, y + 2.85, za - (0.05 if name == "south" else 0), xb + 0.08, y + 3.0, zb, q, C, bevel=0.006,
+             segs=2, smooth=False)
+    # shutter joints and pulls
+    for zz in [24.6 + 2.0 * i for i in range(1, 6)]:
+        pbox("joint", 6.74, y + 0.4, zz - 0.012, 6.76, y + 2.8, zz + 0.012, M.black, C, bevel=0.0, smooth=False)
+    for xx in [6.75 + 2.0 * i for i in range(1, 4)]:
+        pbox("joint", xx - 0.012, y + 0.4, 33.74, xx + 0.012, y + 2.8, 33.76, M.black, C, bevel=0.0, smooth=False)
+    pbox("pull rail", 6.76, y + 2.62, 24.7, 6.8, y + 2.66, 35.6, M.brass, C, bevel=0.0, smooth=False)
+    # backsplash (quartz) and wall units with an under-cabinet strip; the window over the sink stays clear
+    pbox("backsplash", 4.75, y + 3.0, 24.6, 4.8, y + 5.0, 35.75, q, C, bevel=0.0, smooth=False)
+    pbox("backsplash front", 6.8, y + 3.0, 35.7, 13.9, y + 5.0 if False else y + 3.6, 35.75, q, C, bevel=0.0, smooth=False)
+    for za, zb in ((24.6, 27.0), (32.5, 35.75)):
+        pbox("wall unit", 4.75, y + 5.2, za, 5.95, y + 7.9, zb, sage, C, bevel=0.004, segs=1, smooth=False)
+        emissive_strip("under-cabinet", V(5.7, y + 5.18, za + 0.1), V(5.7, y + 5.18, zb - 0.1), 0.03, M.led, C, normal=(0, 0, -1))
+    # open teak shelf under the window head, beside it
+    pbox("teak shelf", 4.75, y + 5.6, 27.2, 5.6, y + 5.7, 27.25 + 0.0, M.teak, C, bevel=0.0, smooth=False) if False else None
+    # sink, brass tap, hob
+    pbox("sink", 4.95, y + 2.86, 28.9, 6.45, y + 3.005, 30.9, M.black, C, bevel=0.01, segs=1, smooth=False)
+    tap = Vector(V(5.05, y + 3.0, 29.9))
+    cyl("tap", 0.015, 0.33, tap + Vector((0, 0, 0.165)), M.brass, C, verts=16)
+    sp = cyl("tap spout", 0.012, 0.2, tap + Vector((0, 0.09, 0.32)), M.brass, C, verts=16)
+    sp.rotation_euler = (math.radians(90), 0, 0)
+    pbox("hob", 9.2, y + 3.0, 34.2, 11.2, y + 3.02, 35.4, M.screen, C, bevel=0.005, segs=1, smooth=False)
+    # styled counters: kettle, jars, a herb pot, chopping board, cookbooks
+    cyl("kettle", 0.09, 0.2, V(5.6, y + 3.0, 33.6) + Vector((0, 0, 0.1)), M.steel, C, r2=0.07)
+    for i, zz in enumerate((25.2, 25.6, 26.0)):
+        cyl(f"jar {i}", 0.055, 0.16 + 0.04 * i, V(5.3, y + 3.0, zz) + Vector((0, 0, 0.08 + 0.02 * i)), M.ceramicW, C)
+    pot(C, M, V(5.5, y + 3.0, 31.8), 0.08, 0.13, M.ceramicT)
+    A.place("fern_02", V(5.5, y + 3.0 + 0.13, 31.8), 0.2, c=C, scale=0.3, variant="_b")
+    pbox("board", 5.1, y + 3.0, 27.5, 6.2, y + 3.06, 28.4, M.teak, C, bevel=0.004, segs=1, smooth=False)
+    books(C, M, V(12.9, y + 3.0, 34.9), 0.0, n=3)
+    # ---- island: teak base, quartz top with a seating overhang on the dining side, three stools
+    pbox("island base", 8.2, y + 0.3, 26.4, 11.0, y + 2.85, 31.2, M.teak, C, bevel=0.006, segs=2, smooth=False)
+    pbox("island plinth", 8.3, y, 26.5, 10.9, y + 0.3, 31.1, M.black, C, bevel=0.0, smooth=False)
+    pbox("island top", 8.0, y + 2.85, 26.2, 11.9, y + 3.0, 31.4, q, C, bevel=0.008, segs=2, smooth=False)
+    for i, zz in enumerate((27.1, 28.8, 30.5)):
+        pcyl(f"stool seat {i}", 12.6, y + 2.25, zz, 0.62, 0.22, M.beigeLinen, C, bevel=0.03)
+        pcyl(f"stool post {i}", 12.6, y, zz, 0.06, 2.25, M.black, C, verts=12)
+        pcyl(f"stool foot {i}", 12.6, y, zz, 0.45, 0.04, M.black, C)
+        pcyl(f"stool ring {i}", 12.6, y + 0.8, zz, 0.42, 0.03, M.black, C)
+    # island styling: a teak bowl of oranges, a vase of branches, a tray
+    pcyl("fruit bowl", 9.6, y + 3.0, 27.6, 0.3, 0.22, M.teak, C, top_ft=0.55, bevel=0.01)
+    orange = M.principled("orange", hexc("#D9822B"), 0.45)[0]
+    import random
+    rnd = random.Random(4)
+    for i in range(6):
+        a = i * 1.05
+        sphere(f"orange {i}", 0.035, V(9.6, y + 3.25, 27.6) + Vector((math.cos(a) * 0.06, math.sin(a) * 0.06, 0.02 * (i % 2))), orange,
+               C, seg=16)
+    A.place("ceramic_vase_01", V(9.4, y + 3.0, 30.2), 0.0, c=C, scale=1.1)
+    branches(C, M, V(9.4, y + 3.0, 30.2) + Vector((0, 0, 0.42)), n=6, h=(0.35, 0.6))
+    # brass dome pendants over the island
+    for zz in (27.4, 30.1):
+        dome = sphere(f"island pendant {zz}", 0.2, V(9.9, y + 6.3, zz), M.brass, C, scale=(1, 1, 0.75))
+        me = dome.data
+        bm = bmesh.new()
+        bm.from_mesh(me)
+        bmesh.ops.delete(bm, geom=[v for v in bm.verts if v.co.z < -0.02], context="VERTS")
+        bm.to_mesh(me)
+        bm.free()
+        sol = dome.modifiers.new("thick", "SOLIDIFY")
+        sol.thickness = 0.004
+        sphere(f"island bulb {zz}", 0.045, V(9.9, y + 6.3, zz) + Vector((0, 0, 0.01)), M.emit("bulb", 2700, 60.0), C, seg=16)
+        cyl(f"island cord {zz}", 0.002, (c - y - 6.3) * FT, V(9.9, (y + 6.3 + c) / 2, zz), M.black, C, verts=6, smooth=False)
+        lights.spot(f"island pendant {zz}", V(9.9, y + 6.25, zz), (0, 0, -1), watts=40, kelvin=2700, angle=90, blend=0.8,
+                    radius=0.04)
+    # ---- dining: teak table for six, sand upholstered chairs, taupe rug, linear pendant, styled table
     tx, tz, w, l = 20.1, 25.8, 3.4, 6.6
-    pbox("dining top", tx - w / 2, GF + 2.35, tz - l / 2, tx + w / 2, GF + 2.55, tz + l / 2, M.teak, C, bevel=0.004, segs=2,
+    rug(C, M, tx - 4.3, y, tz - 5.4, tx + 4.3, tz + 5.4)
+    pbox("dining top", tx - w / 2, y + 2.35, tz - l / 2, tx + w / 2, y + 2.55, tz + l / 2, M.teak, C, bevel=0.006, segs=2,
          smooth=False)
     for sx in (-1, 1):
         for sz in (-1, 1):
-            lx, lz = tx + sx * (w / 2 - 0.4), tz + sz * (l / 2 - 0.4)
-            pbox("dining leg", lx - 0.15, GF, lz - 0.15, lx + 0.15, GF + 2.35, lz + 0.15, M.teak, C, bevel=0.003, segs=1,
+            lx, lz = tx + sx * (w / 2 - 0.45), tz + sz * (l / 2 - 0.45)
+            pbox("dining leg", lx - 0.16, y + 0.06, lz - 0.16, lx + 0.16, y + 2.35, lz + 0.16, M.teak, C, bevel=0.004, segs=1,
                  smooth=False)
+    sand = M.cloth("sand upholstery", hexc("#CBBBA3"), folder="cotton_jersey", size=0.35, normal=0.6, sheen=0.4, rough=0.9)
     for i in range(3):
         z = tz - l / 2 + l * (i + 0.5) / 3
-        for s in (-1, 1):
-            cx = tx + s * (w / 2 + 0.9)
-            soft("dining seat", cx - 0.75, GF + 1.4, z - 0.75, cx + 0.75, GF + 1.7, z + 0.75, M.fabric, C, r=0.03)
-            soft("dining back", cx + s * 0.62 - 0.08, GF + 1.7, z - 0.72, cx + s * 0.62 + 0.08, GF + 3.1, z + 0.72, M.fabric, C,
-                 r=0.03)
+        for s_ in (-1, 1):
+            cx = tx + s_ * (w / 2 + 0.85)
+            soft("chair seat", cx - 0.78, y + 1.35, z - 0.78, cx + 0.78, y + 1.65, z + 0.78, sand, C, r=0.06)
+            soft("chair back", cx + s_ * 0.66 - 0.12, y + 1.6, z - 0.75, cx + s_ * 0.66 + 0.12, y + 3.0, z + 0.75, sand, C, r=0.08)
             for lx in (-0.62, 0.62):
                 for lz in (-0.62, 0.62):
-                    pbox("chair leg", cx + lx - 0.06, GF, z + lz - 0.06, cx + lx + 0.06, GF + 1.42, z + lz + 0.06, M.teak, C,
+                    pbox("chair leg", cx + lx - 0.05, y + 0.06, z + lz - 0.05, cx + lx + 0.05, y + 1.38, z + lz + 0.05, M.teak, C,
                          bevel=0.0, smooth=False)
-    for zz in (24.3, 27.3):
-        A.place("modern_ceiling_lamp_01", V(tx, GF + 6.8, zz), 0, c=C)
-    A.place("modern_wooden_cabinet", V(50.5, GF, 27.7), 0, c=C)
-    A.place("potted_plant_04", V(50.4, GF, 30.0), 0, c=C)
+    pbox("table runner", tx - 0.55, y + 2.55, tz - 2.9, tx + 0.55, y + 2.565, tz + 2.9, M.beigeLinen, C, bevel=0.0, smooth=False)
+    A.place("ceramic_vase_04", V(tx - 0.2, y + 2.565, tz - 1.6), 0.0, c=C, scale=0.9)
+    branches(C, M, V(tx - 0.2, y + 2.565, tz - 1.6) + Vector((0, 0, 0.3)), n=5, h=(0.3, 0.45))
+    pcyl("table bowl", tx, y + 2.565, tz + 0.2, 0.3, 0.2, M.ceramicT, C, top_ft=0.55, bevel=0.01)
+    for i in range(4):
+        a = i * 1.57 + 0.4
+        sphere(f"mango {i}", 0.045, V(tx, y + 2.8, tz + 0.2) + Vector((math.cos(a) * 0.05, math.sin(a) * 0.05, 0.01 * i)),
+               M.principled("mango", hexc("#E0A43A"), 0.45)[0], C, scale=(1.25, 1, 1), seg=16)
+    # linear pendant over the table
+    pbox("linear pendant", tx - 0.12, y + 6.1, tz - 2.6, tx + 0.12, y + 6.32, tz + 2.6, M.black, C, bevel=0.01, segs=2, smooth=False)
+    emissive_strip("linear pendant light", V(tx, y + 6.09, tz - 2.5), V(tx, y + 6.09, tz + 2.5), 0.05, M.led, C, normal=(0, 0, -1))
+    for zz in (tz - 2.3, tz + 2.3):
+        cyl("pendant wire", 0.0015, (c - y - 6.32) * FT, V(tx, (y + 6.32 + c) / 2, zz), M.black, C, verts=6, smooth=False)
+    lights.area("table light", V(tx, y + 6.05, tz), size=(5.0 * FT, 0.06), watts=30, kelvin=2700, aim=(0, 0, -1))
+    # dining tray ceiling with a cove, spots
+    fc = MB("dining tray ceiling", C)
+    for (a1, b1, a2, b2) in ((15.13, 19.13, 25.12, 20.5), (15.13, 31.4, 25.12, 32.74), (15.13, 20.5, 16.5, 31.4),
+                             (23.75, 20.5, 25.12, 31.4)):
+        fc.box(a1, c - 0.6, b1, a2, c - 0.35, b2, M.ceiling)
+    fc.finish()
+    for (xa, za, xb, zb) in ((16.6, 20.6, 23.65, 20.6), (16.6, 31.3, 23.65, 31.3), (16.6, 20.6, 16.6, 31.3), (23.65, 20.6, 23.65, 31.3)):
+        emissive_strip("dining cove", V(xa, c - 0.34, za), V(xb, c - 0.34, zb), 0.025, M.led, C, normal=(0, 0, 1))
+    lens = M.emit("spot lens", 3000, 60.0)
+    for i, (sx, sz) in enumerate(((7.0, 26.0), (7.0, 32.0), (12.5, 33.0), (12.5, 25.5), (15.8, 25.8), (24.4, 25.8))):
+        yy = c - 0.6 if sx > 15 else c
+        pcyl(f"kitchen spot {i}", sx, yy - 0.03, sz, 0.12, 0.03, lens, C, verts=20)
+        lights.spot(f"kitchen spot {i}", V(sx, yy - 0.15, sz), (0, 0, -1), watts=45, kelvin=3000, angle=35, blend=0.5, radius=0.015)
+    # dining wall beside the kitchen passage: teak sideboard, large art, a lamp; plants
+    pbox("sideboard", 15.13, y + 0.5, 19.6, 16.55, y + 2.6, 24.1, M.teak, C, bevel=0.006, segs=2, smooth=False)
+    emissive_strip("sideboard glow", V(15.9, y + 0.48, 19.8), V(15.9, y + 0.48, 23.9), 0.03, M.led, C, normal=(0, 0, -1))
+    pbox("dining art frame", 15.13, y + 3.6, 20.0, 15.22, y + 7.6, 23.7, M.black, C, bevel=0.003, segs=1, smooth=False)
+    art = pbox("dining art", 15.22, y + 3.7, 20.1, 15.24, y + 7.5, 23.6, M.canvasArt3, C, bevel=0.0, smooth=False)
+    uv_fit(art)
+    A.place("ceramic_vase_04", V(15.8, y + 2.6, 23.4), 0.2, c=C, scale=1.2)
+    books(C, M, V(15.8, y + 2.6, 20.6), 0.1, n=3)
+    pot(C, M, V(16.1, y, 31.9), 0.26, 0.5, M.potStone)
+    A.place("pachira_aquatica_01", V(16.1, y + 1.64, 31.9), 0.3, c=C, height=1.6, variant="leaves_d")
+    A.place("pachira_aquatica_01", V(16.1, y + 1.64, 31.9), 0.3, c=C, height=1.1, variant="bark_d")
+    # the covered pebble court beyond the dining slider: warm uplights on its stone wall and its tree
+    for zx in (17.0, 21.0, 24.0):
+        lights.spot(f"court uplight {zx}", V(zx, 1.05, 37.4), (0, -0.25, 1), watts=35, kelvin=2700, angle=50, blend=0.7, radius=0.02)
+    lights.spot("court tree light", V(22.0, 1.05, 34.6), (0.3, 0.2, 1), watts=25, kelvin=2700, angle=50, blend=0.7, radius=0.02)
+    A.place("modern_wooden_cabinet", V(50.5, y, 27.7), 0, c=C)        # foyer console (from the app)
+    A.place("potted_plant_04", V(50.4, y, 30.0), 0, c=C)
 
 
 # ------------------------------------------------------------------------------------------------- exterior styling
@@ -2157,8 +2525,14 @@ def setup_world_and_sun(C, hour, day, strength, sky_strength, sun_angle=0.8):
 SHOTS = {
     # eye 1.2 m above the ground-floor finish, level camera (two-point perspective, lens shift for height);
     # solar time on 30 January (hour 8.0 solar = about 8:35 IST): sun 22.6 deg up, from the east-south-east
-    "living": dict(pos=(33.5, 1.5 + 1.2 / FT, 19.4), look=(31.2, 1.5 + 1.2 / FT, 35.75), lens=20.0, shift_y=0.068,
+    "living": dict(pos=(33.5, 1.5 + 1.15 / FT, 19.4), look=(31.2, 1.5 + 1.15 / FT, 35.75), lens=20.0, shift_y=0.03,
                    hour=8.0, exposure=-1.3, sun=None, sky=1.0, wb=4200),
+    # first-floor master bedroom, from the corner by the wardrobe, afternoon sun through the rear (west) window
+    "master": dict(pos=(14.2, 12.5 + 1.3 / FT, 16.4), look=(23.6, 12.5 + 1.3 / FT, 5.2), lens=20.0, shift_y=0.06, hour=15.4,
+                   exposure=-1.2, sun=None, sky=1.0, wb=4300),
+    # from the dining room's north side, across the table, through the passage to the island kitchen
+    "kitchen": dict(pos=(24.8, 1.5 + 1.2 / FT, 31.2), look=(9.5, 1.5 + 1.2 / FT, 23.0), lens=20.0, shift_y=0.07, hour=8.0,
+                    exposure=-0.9, sun=None, sky=1.0, wb=4300),
     # from the far footpath, north-east of the plot, 0.9 m eye (low hero, brief 4.1; also keeps the sun's glint in the
     # upper glass behind the planter); low golden sun from behind the camera's left
     "front": dict(pos=(56.0, 0.4 + 0.9 / FT, 79.0), look=(42.0, 0.4 + 0.9 / FT, 36.0), lens=28.0, shift_y=0.17,
@@ -2280,7 +2654,8 @@ def build(args):
     build_fixtures(plan, M, C_fix, A)
     build_env(M, C_env, A)
     style_living(plan, M, C_style, A, lights)
-    port_furniture(plan, M, C_style, A)
+    style_master(plan, M, C_style, A, lights)
+    style_kitchen(plan, M, C_style, A, lights)
     style_exterior(plan, M, C_env, A, lights)
     vl = bpy.context.view_layer
     vl.layer_collection.children[C_assets.name].exclude = True
