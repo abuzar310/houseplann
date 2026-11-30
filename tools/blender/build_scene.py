@@ -230,7 +230,7 @@ class Mats:
         """the yard's teak face photo (1024 x 405 px) at real size: a board about 0.28 m wide, 0.7 m of grain per
         repeat, re-coloured to oiled golden-brown heartwood (#9A6A3E), satin"""
         return self.pbr(name, self.T("teak"), 0.7, rot=rot, aspect=405 / 1024, rough=0.5, normal=0, maps=("diff",),
-                        remap=("#553620", "#AD845C", 0.18, 0.74), diff_file="teak-face.jpg", coat=0.04)
+                        remap=("#553620", "#AD845C", 0.18, 0.74), diff_file="teak-face.jpg")
 
     def make_teak(self):
         return self.teak_mat("teak", 0.0)
@@ -1872,50 +1872,85 @@ def style_exterior(plan, M, C, A, lights):
                     radius=0.01)
 
 
+def loft(name, stations, mat, C, sub=2):
+    """a smooth closed body lofted through cross-sections: stations = [(x, [(y, z), ...]), ...] (same count each)"""
+    bm = bmesh.new()
+    loops = [[bm.verts.new((x, yy, zz)) for yy, zz in sec] for x, sec in stations]
+    n = len(loops[0])
+    for a, b in zip(loops, loops[1:]):
+        for i in range(n):
+            j = (i + 1) % n
+            bm.faces.new((a[i], a[j], b[j], b[i]))
+    bm.faces.new(loops[0][::-1])
+    bm.faces.new(loops[-1])
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    ob = mesh_obj(name, bm, [mat], C, smooth=True)
+    box_uv(ob.data)
+    if sub:
+        md = ob.modifiers.new("smooth", "SUBSURF")
+        md.levels = md.render_levels = sub
+    return ob
+
+
 def car(C, M, nose, yaw=0.0):
-    """a simple modern crossover, 4.3 m long, front bumper at `nose` (Blender metres), pointing +X (to the road),
-    its width along +Y from nose.y"""
-    L, W, H = 4.3, 1.8, 1.55
-    base = Vector((nose.x - L, nose.y, nose.z))
-    prof = [(0.0, 0.32), (0.05, 0.62), (0.25, 0.86), (1.0, 0.94), (3.55, 0.96), (4.18, 0.82), (4.3, 0.62), (4.25, 0.33),
-            (3.75, 0.30), (3.6, 0.5), (3.15, 0.52), (3.0, 0.3), (1.3, 0.3), (1.15, 0.5), (0.7, 0.52), (0.55, 0.3)]
-    body = extrude_profile("car body", prof, W, M.carPaint, C)
-    body.location = base
-    bv = body.modifiers.new("bevel", "BEVEL")
-    bv.width = 0.05
-    bv.segments = 4
-    bv.limit_method = "ANGLE"
-    cab = [(0.95, 0.94), (1.55, 1.42), (2.05, H), (3.45, H - 0.02), (3.85, 1.38), (4.0, 0.95)]
-    gh = extrude_profile("car cabin", cab, W - 0.16, M.tint, C)
-    gh.location = base + Vector((0, 0.08, 0))
-    bv = gh.modifiers.new("bevel", "BEVEL")
-    bv.width = 0.06
-    bv.segments = 4
-    roof = extrude_profile("car roof", [(1.9, H - 0.02), (2.05, H + 0.015), (3.45, H), (3.6, H - 0.04)], W - 0.26,
-                           M.carPaint, C)
-    roof.location = base + Vector((0, 0.13, 0))
-    for wx in (0.92, 3.38):
-        for yy in (0.13, W - 0.13):
-            cyl("tyre", 0.33, 0.22, base + Vector((wx, yy, 0.33)), M.tyre, C, rot=(R, 0, 0), bevel=0.04)
-            cyl("rim", 0.22, 0.225, base + Vector((wx, yy, 0.33)), M.chrome, C, rot=(R, 0, 0), verts=10)
-    head = M.emit("headlamp", 5500, 2.0)
-    rbox("headlight", (0.04, 0.4, 0.07), base + Vector((L - 0.04, 0.35, 0.78)), head, C, bevel=0.01, segs=1, smooth=False)
-    rbox("headlight", (0.04, 0.4, 0.07), base + Vector((L - 0.04, W - 0.35, 0.78)), head, C, bevel=0.01, segs=1, smooth=False)
-    rbox("grille", (0.03, 0.9, 0.16), base + Vector((L - 0.02, W / 2, 0.55)), M.black, C, bevel=0.01, segs=1, smooth=False)
-    rbox("taillight", (0.04, W - 0.2, 0.06), base + Vector((0.02, W / 2, 0.86)), M.emit("tail", 1200, 0.6), C, bevel=0.01,
-         segs=1, smooth=False)
-    # turn the whole car about its nose
+    """a dark modern SUV (4.6 m), lofted and subdivided; front bumper at `nose` (Blender metres), pointing +X (to
+    the road), centred on nose.y + 0.93; blank plates"""
+    L, W = 4.6, 1.86
+    hw = W / 2
+    parts = []
+
+    def sec(zb, zt, w, shoulder=0.12):
+        w = w * hw
+        return [(-w * 0.96, zb), (-w, zb + 0.18), (-w, zt - shoulder), (-w * 0.9, zt), (w * 0.9, zt), (w, zt - shoulder),
+                (w, zb + 0.18), (w * 0.96, zb)]
+
+    body = loft("car body", [(0.0, sec(0.42, 0.92, 0.9)), (0.12, sec(0.34, 1.0, 0.98)), (0.9, sec(0.3, 1.04, 1.0)),
+                             (3.2, sec(0.3, 1.02, 1.0)), (4.05, sec(0.32, 0.92, 0.97)), (4.5, sec(0.36, 0.8, 0.92)),
+                             (4.6, sec(0.42, 0.7, 0.85))], M.carPaint, C)
+    parts.append(body)
+    # wheel arches cut out of the body
+    for wx in (0.95, 3.75):
+        cut = cyl("arch cut", 0.43, W + 0.4, Vector((wx, 0, 0.36)), M.black, C, rot=(R, 0, 0), verts=32, smooth=False)
+        cut.hide_render = True
+        cut.hide_viewport = True
+        bo = body.modifiers.new("arch", "BOOLEAN")
+        bo.object = cut
+        bo.operation = "DIFFERENCE"
+        bo.solver = "EXACT"
+        parts.append(cut)
+        dark = cyl("arch liner", 0.42, W - 0.1, Vector((wx, 0, 0.36)), M.tyre, C, rot=(R, 0, 0), verts=32, smooth=False)
+        parts.append(dark)
+    # glass house + roof
+    def gsec(zb, zt, wb, wt):
+        return [(-wb * hw, zb), (-wt * hw, zt), (wt * hw, zt), (wb * hw, zb)]
+    cab = loft("car cabin", [(1.05, gsec(1.0, 1.08, 0.86, 0.8)), (1.75, gsec(1.0, 1.58, 0.88, 0.74)),
+                             (3.55, gsec(1.0, 1.6, 0.88, 0.75)), (3.95, gsec(1.0, 1.24, 0.88, 0.8)),
+                             (4.12, gsec(0.98, 1.02, 0.88, 0.86))], M.tint, C, sub=1)
+    parts.append(cab)
+    roof = loft("car roof", [(1.85, gsec(1.585, 1.63, 0.74, 0.7)), (3.5, gsec(1.6, 1.645, 0.75, 0.71))], M.carPaint, C,
+                sub=1)
+    parts.append(roof)
+    for px in (2.62,):          # B-pillar
+        parts.append(rbox("pillar", (0.09, W * 0.88 + 0.01, 0.5), Vector((px, 0, 1.3)), M.black, C, bevel=0.01, segs=1))
+    for wx in (0.95, 3.75):
+        for yy in (-hw + 0.13, hw - 0.13):
+            parts.append(cyl("tyre", 0.36, 0.25, Vector((wx, yy, 0.36)), M.tyre, C, rot=(R, 0, 0), bevel=0.05, verts=40))
+            parts.append(cyl("rim", 0.23, 0.255, Vector((wx, yy, 0.36)), M.chrome, C, rot=(R, 0, 0), verts=10))
+    head = M.emit("headlamp", 5500, 3.0)
+    for yy in (-hw + 0.25, hw - 0.25):
+        parts.append(rbox("headlight", (0.06, 0.42, 0.06), Vector((L - 0.06, yy, 0.86)), head, C, bevel=0.01, segs=1, smooth=False))
+    parts.append(rbox("grille", (0.05, 1.0, 0.2), Vector((L - 0.01, 0, 0.6)), M.black, C, bevel=0.02, segs=2))
+    parts.append(rbox("plate front", (0.02, 0.52, 0.12), Vector((L + 0.005, 0, 0.45)), M.white, C, bevel=0.005, segs=1))
+    parts.append(rbox("taillight", (0.05, W - 0.3, 0.06), Vector((0.02, 0, 0.92)), M.emit("tail", 1200, 0.8), C, bevel=0.01,
+                      segs=1, smooth=False))
+    for yy in (-hw - 0.05, hw + 0.05):
+        parts.append(rbox("mirror", (0.12, 0.16, 0.1), Vector((3.7, yy, 1.12)), M.carPaint, C, bevel=0.02, segs=2))
     piv = bpy.data.objects.new("car", None)
-    piv.location = nose + Vector((0, W / 2, 0))
-    C.objects.link(piv)
-    bpy.context.view_layer.update()
-    for o in list(C.objects):
-        if o.name.split(".")[0] in ("car body", "car cabin", "car roof", "tyre", "rim", "headlight", "grille", "taillight") \
-                and o.parent is None and o is not piv:
-            mw = o.matrix_world.copy()
-            o.parent = piv
-            o.matrix_parent_inverse = piv.matrix_world.inverted()
+    piv.location = nose - Vector((L, -hw, 0)) if False else Vector((nose.x - L, nose.y + hw, nose.z))
     piv.rotation_euler = (0, 0, yaw)
+    C.objects.link(piv)
+    for o in parts:
+        o.parent = piv
     return body
 
 
@@ -2034,7 +2069,7 @@ SHOTS = {
     # from the far footpath, north-east of the plot, 0.9 m eye (low hero, brief 4.1; also keeps the sun's glint in the
     # upper glass behind the planter); low golden sun from behind the camera's left
     "front": dict(pos=(56.0, 0.4 + 0.9 / FT, 79.0), look=(42.0, 0.4 + 0.9 / FT, 36.0), lens=28.0, shift_y=0.17,
-                  hour=7.25, exposure=-4.3, sun=None, sky=1.0, wb=5000),
+                  hour=7.25, exposure=-4.2, sun=None, sky=1.0, wb=5000, look="AgX - Base Contrast"),
 }
 
 
@@ -2062,7 +2097,7 @@ def camera(shot):
     return ob
 
 
-def render_settings(res, samples, exposure, threads=0, wb=5000):
+def render_settings(res, samples, exposure, threads=0, wb=5000, look="AgX - Medium High Contrast"):
     sc = bpy.context.scene
     sc.render.engine = "CYCLES"
     cy = sc.cycles
@@ -2102,7 +2137,7 @@ def render_settings(res, samples, exposure, threads=0, wb=5000):
         sc.render.threads = threads
     sc.render.use_persistent_data = False
     sc.view_settings.view_transform = "AgX"
-    sc.view_settings.look = "AgX - Medium High Contrast"
+    sc.view_settings.look = look
     sc.view_settings.exposure = exposure
     try:    # white balance near 5000 K: daylight reads neutral-warm, 2700-3000 K lights read amber (brief 3)
         sc.view_settings.use_white_balance = True
@@ -2199,7 +2234,7 @@ def main(argv):
     camera(shot)
     res = tuple(int(v) for v in args.res.lower().split("x"))
     render_settings(res, args.samples, s["exposure"] if args.exposure is None else args.exposure, args.threads,
-                    wb=s.get("wb", 5000))
+                    wb=s.get("wb", 5000), look=s.get("look", "AgX - Medium High Contrast"))
     bpy.context.scene.cycles.adaptive_threshold = args.threshold
     if args.no_guiding:
         bpy.context.scene.cycles.use_guiding = False
