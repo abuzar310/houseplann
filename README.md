@@ -17,6 +17,10 @@ architect's approved plans, "GF PLAN OPT 01" and "FF PLAN OPT 01" (Vinay Consult
 - **HD:** soft shadows in corners. It is on by default on a computer and off on a phone.
 - Click a floor to see that room's size and area.
 
+Tested with a scripted walk: ground floor, up the stair (landing at 7'-6"), first floor, and back down, with no jumps.
+The screenshots were rendered in a software browser, so speed on a phone is still to be confirmed on a real phone.
+On phones the corner shadows are off and the night view lights only the floors in view.
+
 ## Where the geometry comes from
 The plan PDFs are AutoCAD vector plots. `tools/extract_plan.py` reads their lines directly instead of tracing a
 picture:
@@ -56,6 +60,17 @@ python3 tools/build_plan.py                                                     
   all furniture are suggestions.
 - **Compass:** the north arrow points right on the sheets. So in the model the road side faces east, and the sun is
   placed for Chitradurga (14.2° N).
+- **Other readings of the drawings, to confirm:**
+  - The road is on the sheets' bottom (east) side: the parking and the entrance steps open that way.
+  - Glass at three single lines on the drawings: a sliding door from the dining room to the pebble court, a fixed
+    panel between the living room and the indoor garden, and a glass door from each walk-in wardrobe to the side
+    sit-out.
+  - The first-floor strip over the utility is open to the sky.
+  - The 3'-6" strip in front of the living room on the first floor is a planter ledge.
+  - The 1 ft band between the pool and the parking is a 4 ft screen wall.
+  - The 6" north boundary line is a 6'-6" compound wall.
+  - The unlabelled 4'-7½" x 5'-0" room beside the kitchen is a store.
+  - The pool is under the first-floor cubical sitting, as the two drawings place them.
 
 ## Run it
 ```bash

@@ -58,7 +58,10 @@ export function buildEnvironment(scene, renderer, M, { onReady } = {}) {
 
   // ground: lawn around the plot, the road in front (east), the plot's own ground under everything
   const g = new THREE.Group(); g.name = 'surroundings';
-  const ground = box(-80, -0.3, -60, 150, -0.02, 40, M.lawn); g.add(ground);
+  // lawn everywhere except under the pool tank (52-60.5 x 2.75-19.07)
+  for (const [x1, z1, x2, z2] of [[-80, -60, 150, 2.75], [-80, 2.75, 52, 40], [60.5, 2.75, 150, 40], [52, 19.07, 60.5, 40]]) {
+    g.add(box(x1, -0.3, z1, x2, -0.02, z2, M.lawn));
+  }
   const ground2 = box(-80, -0.3, 75, 150, -0.02, 130, M.lawn); g.add(ground2);
   const road = box(-80, -0.25, 40, 150, -0.0, 75, M.asphalt); g.add(road);
   const kerb = box(-80, -0.25, 40, 150, 0.35, 41.2, M.concrete); g.add(kerb);

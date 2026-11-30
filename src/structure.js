@@ -7,7 +7,7 @@ import { FINISH } from './materials.js';
 const OUTDOOR = new Set(['Sit-out', 'Utility', 'Parking', 'Pool corridor', 'Pool deck', 'Swimming pool', 'Pebble court',
   'Porch', 'Front yard', 'Balcony', 'Bedroom 3 sit-out']);
 // floor heights of the ground-floor rooms that are not on the plinth (ft above the ground)
-const GF_ROOM_LEVEL = { 'Front yard': 0.05, Parking: 0.25, Utility: 1.0, 'Pebble court': 1.0, 'Swimming pool': 1.2 };
+export const GF_ROOM_LEVEL = { 'Front yard': 0.05, Parking: 0.25, Utility: 1.0, 'Pebble court': 1.0, 'Swimming pool': 1.2 };
 
 export function buildStructure(plan, M) {
   const L = plan.levels;

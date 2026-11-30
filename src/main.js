@@ -47,7 +47,7 @@ ortho.up.set(0, 0, -1);
 ortho.lookAt(32, 0, 20);
 
 // soft contact shadows in corners and under furniture (ambient occlusion); off on phones to keep them fast
-const composer = new EffectComposer(renderer);
+const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(innerWidth, innerHeight, { samples: 4, type: THREE.HalfFloatType }));
 const renderPass = new RenderPass(scene, camera);
 const gtao = new GTAOPass(scene, camera, innerWidth, innerHeight);
 gtao.updateGtaoMaterial({ radius: 2.2, distanceExponent: 1.6, thickness: 1.5, scale: 1.0, samples: 16 });
@@ -110,6 +110,7 @@ function apply() {
   cut.constant = cutY ?? 0;
   renderer.clippingPlanes = cutY != null && state.view === 'orbit' ? [cut] : [];
   const walking = state.view === 'walk';
+  nightByFloor.ff.visible = walking || f !== 'gf';
   floors.gf.visible = true;
   floors.ff.visible = walking || f !== 'gf';
   floors.roof.visible = walking || (f === 'all' && state.roof && state.view !== 'plan');
@@ -161,11 +162,15 @@ const fill = new THREE.AmbientLight(0xffe2c0, 0.18); scene.add(fill);
 
 // warm lights inside for the night view: one per labelled room, plus wall washers outside
 const nightLights = new THREE.Group(); nightLights.visible = false; scene.add(nightLights);
-for (const k of ['gf', 'ff']) for (const r of named(k)) {
-  if (/yard|parking|utility|pool corridor|pool deck/i.test(r.name)) continue;
-  const l = new THREE.PointLight(0xffc98a, 14, 18, 1.6);
-  l.position.set(r.label[0], plan.levels[k] + 8.8, r.label[1]);
-  nightLights.add(l);
+const nightByFloor = { gf: new THREE.Group(), ff: new THREE.Group() };
+for (const k of ['gf', 'ff']) {
+  nightLights.add(nightByFloor[k]);
+  for (const r of named(k)) {
+    if (/yard|parking|utility|pool|sit-out|store|wardrobe|toilet/i.test(r.name) || r.area < 40) continue;
+    const l = new THREE.PointLight(0xffc98a, 16, 20, 1.6);
+    l.position.set(r.label[0], plan.levels[k] + 8.8, r.label[1]);
+    nightByFloor[k].add(l);
+  }
 }
 
 document.getElementById('bar').addEventListener('click', (e) => {

@@ -2,7 +2,8 @@
 // Walls stop you, the stair takes you between floors, and you cannot step into the open-to-below areas.
 import * as THREE from 'three';
 import { inRect } from './geom.js';
-import { stairHeights } from './structure.js';
+import { stairHeights, GF_ROOM_LEVEL } from './structure.js';
+import { pointInPoly } from './geom.js';
 
 const EYE = 5.3, RADIUS = 0.8, SPEED = 7;
 
@@ -24,10 +25,29 @@ export function createWalk(camera, dom, plan, colliders) {
     if (x >= s.x_down[0] && x <= s.x_down[1] && z >= s.landing[3] && z <= zEnd) return yl + ((y0 + plan.floor_to_floor - yl) * (z - s.landing[3])) / (zEnd - s.landing[3]);
     return null;
   };
-  const storeyOf = (y) => (y > L.ff - 1 ? 'ff' : 'gf');
+  const storeyOf = (y) => (y > L.roof - 1.5 ? 'roof' : y > L.ff - 1 ? 'ff' : 'gf');
+  const pool = plan.floors.gf.fixtures.find((f) => f.kind === 'pool')?.r;
+  const roofRings = plan.slabs.roof.map((r) => r.outer);
+  const [sx1, sz1, sx2, sz2] = plan.stair_room;
+  // floor height where you stand when not on the stair
+  const floorAt = (x, z, k) => {
+    if (k === 'roof') return L.roof;
+    if (k === 'ff') return L.ff;
+    const room = plan.floors.gf.rooms.find((r) => pointInPoly(x, z, r.poly));
+    return room ? (GF_ROOM_LEVEL[room.name] ?? L.gf) : L.gf;
+  };
+  const onStair = (x, z) => x >= s.x_up[0] && x <= s.x_down[1] && z >= s.landing[1] && z <= s.first_nosing_z + s.tread;
   const blocked = (x, z, y) => {
     const k = storeyOf(y + 0.5);
     if (x < 0.5 || x > 63.5 || z < 2.9 || z > 39.5) return true;
+    if (k === 'gf' && pool && inRect(x, z, pool, 0.3)) return true;
+    if (k === 'roof') {
+      // the terrace: inside the roof outline, out of the stair room only through its door
+      if (!roofRings.some((r) => pointInPoly(x, z, r))) return true;
+      const inRoom = (px, pz) => px > sx1 && px < sx2 && pz > sz1 && pz < sz2;
+      if (inRoom(pos.x, pos.z) !== inRoom(x, z) && !(x > 29.7 && x < 32.8)) return true;
+      return false;
+    }
     if (colliders[k].some((r) => inRect(x, z, r, RADIUS * 0.6))) return true;
     if (k === 'ff') {
       for (const v of plan.floors.ff.voids) {
@@ -85,16 +105,22 @@ export function createWalk(camera, dom, plan, colliders) {
         const nx = pos.x + dx, nz = pos.z + dz;
         if (!blocked(nx, nz, footY)) { pos.x = nx; pos.z = nz; }
       }
-      // floor height: on the stair follow it, elsewhere the floor you are on
-      const base = storeyOf(footY + 0.5) === 'ff' ? L.ff : L.gf;
-      let y = stairY(pos.x, pos.z, base);
-      if (y == null && base === L.ff) y = stairY(pos.x, pos.z, L.gf);
-      if (y != null && Math.abs(y - footY) > 2.5) y = stairY(pos.x, pos.z, base === L.ff ? L.ff : L.gf);
-      if (y == null) y = footY > L.ff - 1.5 ? L.ff : L.gf;
+      // floor height: on the stair, the flight nearest your height (ground->first or first->roof); elsewhere
+      // the floor of the storey you are on
+      let y = null;
+      if (onStair(pos.x, pos.z)) {
+        const cands = [stairY(pos.x, pos.z, L.gf), stairY(pos.x, pos.z, L.ff)].filter((v) => v != null);
+        if (cands.length) y = cands.reduce((a, b) => (Math.abs(a - footY) <= Math.abs(b - footY) ? a : b));
+        if (y != null && Math.abs(y - footY) > 2.5) y = null;
+      }
+      if (y == null) y = floorAt(pos.x, pos.z, storeyOf(footY + 0.5));
       footY += (y - footY) * Math.min(1, dt * 12);
       camera.position.set(pos.x, footY + EYE, pos.z);
       camera.rotation.set(pitch, yaw, 0, 'YXZ');
     },
     get active() { return active; },
+    get state() { return { x: pos.x, z: pos.z, footY }; },
+    set(x, z, foot, yw) { pos.set(x, 0, z); footY = foot; if (yw != null) yaw = yw; },
+    keys,
   };
 }
