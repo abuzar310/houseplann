@@ -21,21 +21,31 @@ export function buildEnvironment(scene, renderer, M, { onReady } = {}) {
   const pmrem = new THREE.PMREMGenerator(renderer);
   let envTex = null, skyTex = null;
   const nightSky = new THREE.Color(0x0b1020);
+  // the sky picture is the background; lighting comes from the HDR sky, or from the picture where the HDR
+  // can't be served (some static hosts don't serve .hdr files)
+  let ready = false;
+  const done = () => { if (!ready) { ready = true; onReady?.(); } };
+  const useSkyForLight = () => {
+    if (envTex || !skyTex) return;
+    envTex = pmrem.fromEquirectangular(skyTex).texture;
+    scene.environment = envTex;
+    done();
+  };
+  let hdrFailed = false;
   new THREE.TextureLoader().load('assets/hdri/sky_2k.jpg', (t) => {
     t.mapping = THREE.EquirectangularReflectionMapping;
     t.colorSpace = THREE.SRGBColorSpace;
     skyTex = t;
-    if (scene.background == null || scene.background.isTexture) scene.background = t;
+    scene.background = t;
+    if (hdrFailed) useSkyForLight();
   });
   new RGBELoader().load('assets/hdri/kloofendal_48d_partly_cloudy_puresky_1k.hdr', (hdr) => {
     hdr.mapping = THREE.EquirectangularReflectionMapping;
     envTex = pmrem.fromEquirectangular(hdr).texture;
     scene.environment = envTex;
     if (!skyTex) scene.background = hdr;
-    scene.backgroundIntensity = 1.0;
-    scene.environmentIntensity = 0.9;
-    onReady?.();
-  });
+    done();
+  }, undefined, () => { hdrFailed = true; useSkyForLight(); });
 
   const sun = new THREE.DirectionalLight(0xfff1dc, 3.2);
   sun.castShadow = true;

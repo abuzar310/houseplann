@@ -78,6 +78,9 @@ npm install
 npm run dev        # http://localhost:5173
 npm run build      # static site in dist/
 ```
+For a host that serves only common file types: the app lights the scene from the sky JPEG when the `.hdr` is
+missing, and loads `<model>_1k.json` (the glTF with its data inside) when the `.gltf` is missing.
+
 Assets (CC0 textures, sky and models from Poly Haven, plus teak texture from Abuzar Industries' own yard footage) are in
 `public/assets/`; `tools/fetch_assets.py` and `tools/optimize_assets.py` re-create them (about 12 MB). Credits:
 `public/assets/CREDITS.md`.

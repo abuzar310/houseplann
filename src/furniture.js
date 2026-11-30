@@ -216,7 +216,7 @@ async function loadModels() {
   const names = ['modern_arm_chair_01', 'modern_coffee_table_01', 'modern_wooden_cabinet', 'side_table_01', 
     'potted_plant_02', 'potted_plant_04', 'ceiling_fan', 'modern_ceiling_lamp_01', 'outdoor_table_chair_set_01'];
   await Promise.all(names.map((n) => new Promise((res) => {
-    loader.load(`assets/models/${n}/${n}_1k.gltf`, (g) => {
+    const ok = (g) => {
       const s = g.scene; s.scale.setScalar(FT);
       s.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
       const b = new THREE.Box3().setFromObject(s);
@@ -225,7 +225,10 @@ async function loadModels() {
       const wrap = new THREE.Group(); s.position.set(-c.x, -b.min.y, -c.z); wrap.add(s);
       wrap.userData.size = b.getSize(new THREE.Vector3());
       models[n] = wrap; res();
-    }, undefined, () => res());
+    };
+    // .gltf + .bin, or one .json with the data inside (for hosts that serve only common file types)
+    loader.load(`assets/models/${n}/${n}_1k.gltf`, ok, undefined,
+      () => loader.load(`assets/models/${n}/${n}_1k.json`, ok, undefined, () => res()));
   })));
 }
 const model = (n, x, y, z, rot = 0, scale = 1) => {
