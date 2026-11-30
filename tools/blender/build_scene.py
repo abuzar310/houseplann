@@ -2007,13 +2007,16 @@ def style_master(plan, M, C, A, lights):
     throw_profile(C, M, [(bx0 + 0.15, y + 1.98), (bx0 - 0.05, y + 1.85), (bx0 - 0.12, y + 1.2)], zc, 6.9)
     soft("bed runner", bx0 + 0.3, y + 1.97, bz0 - 0.1, bx0 + 1.6, y + 2.05, bz1 + 0.1, M.knit, C, r=0.03)
     lean = math.radians(68)
-    for i, (pz, mat, w, h, t) in enumerate(((zc - 1.6, M.bedLinen, 2.4, 1.7, 0.22), (zc + 1.6, M.bedLinen, 2.4, 1.7, 0.22),
-                                           (zc - 1.5, M.beigeLinen, 2.0, 1.9, 0.2), (zc + 1.5, M.beigeLinen, 2.0, 1.9, 0.2))):
-        px = bx1 - 0.55 if mat is M.bedLinen else bx1 - 0.35
-        pillow(f"bed pillow {i}", w * FT, h * FT, t, V(px if mat is M.beigeLinen else px - 0.25, y + 2.3 + h / 2 * 0.9, pz),
-               (lean, 0, 0), mat, C)
-    pillow("bed cushion sage", 1.4 * FT, 1.4 * FT, 0.16, V(bx1 - 1.25, y + 2.6, zc - 0.55), (lean, 0, 0.08), M.sageBoucle, C)
-    pillow("bed lumbar", 1.8 * FT, 0.9 * FT, 0.14, V(bx1 - 1.45, y + 2.35, zc + 0.6), (lean, 0, -0.05), M.terracotta, C)
+    # euro shams upright against the headboard, sleeping pillows leaning low in front of them
+    for i, pz in enumerate((zc - 1.5, zc + 1.5)):
+        pillow(f"bed sham {i}", 2.1 * FT, 1.9 * FT, 0.17, V(bx1 - 0.3, y + 1.85 + 0.85, pz), (math.radians(78), 0, 0),
+               M.beigeLinen, C)
+        pillow(f"bed pillow {i}", 2.3 * FT, 1.5 * FT, 0.14, V(bx1 - 1.0, y + 1.85 + 0.42, pz), (math.radians(40), 0, 0),
+               M.bedLinen, C)
+    pillow("bed cushion sage", 1.4 * FT, 1.4 * FT, 0.15, V(bx1 - 1.55, y + 2.45, zc - 0.6), (math.radians(60), 0, 0.08),
+           M.sageBoucle, C)
+    pillow("bed lumbar", 1.8 * FT, 0.9 * FT, 0.13, V(bx1 - 1.75, y + 2.25, zc + 0.55), (math.radians(55), 0, -0.05),
+           M.terracotta, C)
     # floating teak bedside tables, opal pendants on long drops, books, branches, a plant
     for side, (za, zb) in enumerate(((bz0 - 2.0, bz0 - 0.35), (bz1 + 0.35, bz1 + 2.0))):
         pbox(f"bedside {side}", x1 - 1.55, y + 1.5, za, x1 - 0.02, y + 2.15, zb, M.teak, C, bevel=0.006, segs=2, smooth=False)
@@ -2043,7 +2046,7 @@ def style_master(plan, M, C, A, lights):
     books(C, M, V(17.3, y + 1.62, zc + 1.2), 0.3, n=2)
     # teak wardrobe on the east wall, x 14.9 .. 21.9, with long black pulls
     wz = z1 - 2.05
-    pbox("wardrobe", 14.9, y, wz, 21.9, y + 8.4, z1, M.teak, C, bevel=0.005, segs=1, smooth=False)
+    pbox("wardrobe", 14.9, y, wz, 21.9, y + 8.4, z1, M.teakClad, C, bevel=0.005, segs=1, smooth=False)
     pbox("wardrobe plinth", 14.95, y, wz - 0.02, 21.85, y + 0.3, wz + 0.1, M.black, C, bevel=0.0, smooth=False)
     for i in range(1, 4):
         xx = 14.9 + 7.0 * i / 4
@@ -2068,13 +2071,18 @@ def style_master(plan, M, C, A, lights):
     # sheer + drape curtains on the rear window (west wall, z = 2.75)
     curtain(C, "bedroom sheer", M.sheer, 15.5, 20.0, 3.05, y + 0.05, c - 0.55, amp=0.08, wave=0.4)
     curtain(C, "bedroom drape a", M.drape, 13.4, 15.6, 3.25, y + 0.03, c - 0.55, amp=0.15, wave=0.6)
-    curtain(C, "bedroom drape b", M.drape, 22.2, 24.0, 3.25, y + 0.03, c - 0.55, amp=0.15, wave=0.6)
+    curtain(C, "bedroom drape b", M.drape, 21.0, 22.4, 3.25, y + 0.03, c - 0.55, amp=0.15, wave=0.6)
     tr = MB("bedroom curtain track", C)
     tr.box(13.3, c - 0.6, 2.9, 24.4, c - 0.52, 3.4, M.black)
     tr.finish()
     # a plant in the corner by the window, a lounge chair would crowd the room: a plant and a floor vase
-    pot(C, M, V(23.9, y, 4.0), 0.22, 0.5, M.potStone)
-    A.place("pachira_aquatica_01", V(23.9, y + 1.64, 4.0), 1.2, c=C, height=1.2, variant="leaves_c")
+    # a tall teak unit in the corner beside the window (the main wardrobe is on the east wall)
+    pbox("tall unit", 22.6, y, z0, x1 - 0.02, y + 8.4, z0 + 2.0, M.teakClad, C, bevel=0.005, segs=1, smooth=False)
+    pbox("tall unit joint", 23.85, y + 0.3, z0 + 2.0, 23.88, y + 8.4, z0 + 2.02, M.black, C, bevel=0.0, smooth=False)
+    for zz in (23.55, 24.2):
+        pbox("tall unit pull", zz, y + 3.0, z0 + 2.0, zz + 0.06, y + 5.2, z0 + 2.06, M.black, C, bevel=0.003, segs=1)
+    pot(C, M, V(14.4, y, 4.3), 0.22, 0.5, M.potStone)
+    A.place("pachira_aquatica_01", V(14.4, y + 1.64, 4.3), 1.2, c=C, height=1.2, variant="leaves_c")
     # outside the rear window: a tree in the back yard (seen through the sheer)
     A.place("island_tree_02", V(23.0, 0.0, -11.0), 2.6, c=C, scale=1.6)
 
