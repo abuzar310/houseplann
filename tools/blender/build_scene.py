@@ -2069,7 +2069,7 @@ SHOTS = {
     # from the far footpath, north-east of the plot, 0.9 m eye (low hero, brief 4.1; also keeps the sun's glint in the
     # upper glass behind the planter); low golden sun from behind the camera's left
     "front": dict(pos=(56.0, 0.4 + 0.9 / FT, 79.0), look=(42.0, 0.4 + 0.9 / FT, 36.0), lens=28.0, shift_y=0.17,
-                  hour=7.25, exposure=-4.2, sun=None, sky=1.0, wb=5000, look="AgX - Base Contrast"),
+                  hour=7.25, exposure=-4.2, sun=None, sky=1.0, wb=5600, grade="AgX - Base Contrast"),
 }
 
 
@@ -2234,7 +2234,7 @@ def main(argv):
     camera(shot)
     res = tuple(int(v) for v in args.res.lower().split("x"))
     render_settings(res, args.samples, s["exposure"] if args.exposure is None else args.exposure, args.threads,
-                    wb=s.get("wb", 5000), look=s.get("look", "AgX - Medium High Contrast"))
+                    wb=s.get("wb", 5000), look=s.get("grade", "AgX - Medium High Contrast"))
     bpy.context.scene.cycles.adaptive_threshold = args.threshold
     if args.no_guiding:
         bpy.context.scene.cycles.use_guiding = False
