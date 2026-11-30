@@ -2572,11 +2572,38 @@ def camera(shot):
     return ob
 
 
-def render_settings(res, samples, exposure, threads=0, wb=5000, look="AgX - Medium High Contrast"):
+def set_device(kind=None):
+    """Render on a graphics card when there is one. kind: CPU, AUTO, OPTIX (NVIDIA RTX), CUDA (older NVIDIA),
+    HIP (AMD), ONEAPI (Intel Arc) or METAL (Apple); default from the HOUSE_DEVICE environment variable, else CPU.
+    A card that is asked for but not found falls back to the CPU with a message, so the same command works anywhere."""
+    sc = bpy.context.scene
+    kind = (kind or os.environ.get("HOUSE_DEVICE") or "CPU").upper()
+    if kind == "CPU":
+        sc.cycles.device = "CPU"
+        return "CPU"
+    prefs = bpy.context.preferences.addons["cycles"].preferences
+    for k in (["OPTIX", "CUDA", "HIP", "ONEAPI", "METAL"] if kind == "AUTO" else [kind]):
+        try:
+            prefs.compute_device_type = k
+        except (TypeError, ValueError):
+            continue
+        (getattr(prefs, "refresh_devices", None) or prefs.get_devices)()
+        cards = [d for d in prefs.devices if d.type == k]
+        if cards:
+            for d in prefs.devices:
+                d.use = d.type == k
+            sc.cycles.device = "GPU"
+            return f"{k}: " + ", ".join(d.name for d in cards)
+    print(f"no {kind} graphics card found: rendering on the CPU", flush=True)
+    sc.cycles.device = "CPU"
+    return "CPU"
+
+
+def render_settings(res, samples, exposure, threads=0, wb=5000, look="AgX - Medium High Contrast", device=None):
     sc = bpy.context.scene
     sc.render.engine = "CYCLES"
     cy = sc.cycles
-    cy.device = "CPU"
+    print("render device:", set_device(device), flush=True)
     cy.samples = samples
     cy.use_adaptive_sampling = True
     cy.adaptive_threshold = 0.02
@@ -2689,6 +2716,8 @@ def main(argv):
     ap.add_argument("--no-guiding", action="store_true")
     ap.add_argument("--exr", action="store_true", help="also save the scene-linear render as EXR")
     ap.add_argument("--threshold", type=float, default=0.02)
+    ap.add_argument("--device", default=None,
+                    help="CPU, AUTO, OPTIX (NVIDIA RTX), CUDA, HIP (AMD), ONEAPI, METAL; default $HOUSE_DEVICE or CPU")
     args = ap.parse_args(argv)
     shot = args.shot
     if shot != "none":
@@ -2710,7 +2739,7 @@ def main(argv):
     camera(shot)
     res = tuple(int(v) for v in args.res.lower().split("x"))
     render_settings(res, args.samples, s["exposure"] if args.exposure is None else args.exposure, args.threads,
-                    wb=s.get("wb", 5000), look=s.get("grade", "AgX - Medium High Contrast"))
+                    wb=s.get("wb", 5000), look=s.get("grade", "AgX - Medium High Contrast"), device=args.device)
     bpy.context.scene.cycles.adaptive_threshold = args.threshold
     if args.no_guiding:
         bpy.context.scene.cycles.use_guiding = False

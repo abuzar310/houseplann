@@ -1,0 +1,141 @@
+# Handoff: the house film and the new interior look (paused 30 Nov 2026)
+
+Read this first when the work restarts. It holds what the owner decided, what exists, what was measured, and the
+next steps. Everything is on the **`blender`** branch. It already contains the `film` branch (the browser film mode,
+titles layer and music).
+
+**Status:** paused by the owner on 30 Nov 2026. The cloud machine had no graphics card, so a full-quality film would
+have taken weeks. The film will be made later on a laptop with a GPU.
+
+## 1. Branches and the live site
+
+| Branch | What | State |
+|---|---|---|
+| `main` | The interactive 3D model, live at **houseplann.vercel.app** (Vercel deploys `main`) | Unchanged since 378b2dc. Push to `main` only with the owner's OK. |
+| `film` | `?film` mode in the web app (fixed shots, deterministic seek), `tools/film_capture.cjs`, titles layer `tools/film/titles.html` + `tools/film_titles.cjs`, music `tools/film_music.py` | Its storyboard was **rejected** (see 2) |
+| `blender` | The house rebuilt in Blender (Cycles), restyled, plus this handoff, the design brief and the test renders | **Continue here** |
+
+## 2. What the owner said and decided (in order)
+
+1. **Owner's choices for the drawings**: walkway over the living room, seat steps, windows we place, and the look
+   "modern, wood + stone". These are in `README.md`.
+2. **The browser (WebGL) film was rejected, 2 out of 10**: "I didn't like the design… look at how other videos
+   are… how crazy they look, how good, well painting… whole interior". So the film moved to Blender Cycles
+   (photoreal), styled after a study of real archviz films.
+3. **References**: the owner asked for real reference videos to be studied, nine public YouTube films. The study's
+   findings are in `docs/film/BRIEF.md`. The videos themselves are not in this public repo.
+4. **Colours** (owner: "a good ass interior… light beige type colours paint… and the colour that is trending right
+   now… point blank", so we decide). Chosen:
+   - **Walls:** light warm beige **#E8DCCA** (#DCCCB4 where the wall is in shade).
+   - **Ceilings:** warm white **#F4EFE6**.
+   - **Accent:** **one sage green feature per room, #9AA58A**: the sage L-sofa in the living room, the sage wall
+     behind the bed in the master, sage lacquered shutters in the kitchen.
+   - **Materials:** teak, light honed stone, terracotta only in small touches.
+   - **Light:** warm 2700–3000 K, in layers (pendants, lamps, coves).
+5. **Film stopped** (30 Nov): too slow on the cloud CPU. Restart on a GPU laptop.
+6. **Website**: the owner asked to put the new look into the live 3D model, then paused it so everything could be
+   saved first. It is **not started**; the plan is in step 4 of section 6.
+
+## 3. What exists (renders in `docs/film/media/`)
+
+| File | What |
+|---|---|
+| `living-beige-sage-1080p.jpg` | **Living room, final look** (beige + sage, L-sofa, leather lounge chair, arc lamp, art, sheers), Cycles 1920x1080 |
+| `living-round1-1080p.jpg` | Living room, first Blender round (before the beige/sage restyle) |
+| `front-round1-1080p.jpg` | Front of the house, first round. The car is crude, the hedges are boxes and the wall-washer lights don't show in the sun; it still needs a garden. |
+| `test-C-still-with-camera-drift-720p.mp4` | 3 s test: one quality still with a slow camera slide made from its depth (2.5D) |
+| `test-B-every-frame-720p.mp4` | 1 s test: every frame rendered cheaply (16 samples, 720p); stopped after 23 frames |
+
+The master bedroom and the dining + island kitchen are **built and styled** in `tools/blender/build_scene.py`, with
+the shots `master` and `kitchen`, but were **never rendered at final quality**. Their latest styling is in commit
+c483216 (pillows, corner teak unit, wardrobe grain).
+
+## 4. How to run it on a laptop with a graphics card
+
+1. Install **Blender 5.2 LTS** from blender.org. Add shapely to Blender's own Python:
+   `"<Blender folder>/5.2/python/bin/python" -m pip install shapely`.
+   (Or use Python 3.13 with `pip install bpy==5.2.5 shapely`, which is what the cloud used.)
+2. `git clone https://github.com/abuzar310/houseplann && cd houseplann && git checkout blender`
+3. Fetch the extra CC0 models and fabrics from Poly Haven (about 85 MB):
+   `python tools/blender/fetch_assets.py .cache/blender-assets`
+4. Test the graphics card with a tiny render. The output must say `render device: OPTIX: NVIDIA GeForce RTX …`:
+
+   ```bash
+   blender -b -P tools/blender/build_scene.py -- --extra .cache/blender-assets --shot living --res 480x270 --samples 16 --device OPTIX --out out
+   ```
+
+   `--device` (CPU, AUTO, OPTIX, CUDA, HIP, ONEAPI, METAL; or `HOUSE_DEVICE`) was added last, on 30 Nov.
+   **It has not been run on a real graphics card yet.** If a card is asked for but not found, it renders on the CPU
+   and says so.
+5. Render the final stills:
+
+   ```bash
+   blender -b -P tools/blender/build_scene.py -- --extra .cache/blender-assets --shot master --res 1920x1080 --samples 128 --device OPTIX --out out
+   ```
+
+   Use the same command with `--shot kitchen`, `living` and `front`. `--blend out/x.blend` also saves the scene to
+   open in Blender, and `--set lens=24` overrides one value of a shot.
+
+## 5. Measured times, and estimates for an RTX 3050 (6 GB)
+
+Measured on the cloud machine, a 4-core Xeon at 2.3 GHz with no graphics card:
+- **Final stills (1920x1080):**
+  - living, 128 samples: 734 s;
+  - front, 192 samples: 651 s;
+  - restyled living: 1185 s, with the machine shared.
+- **Format tests** (`tools/blender/film_tests/README.md`):
+  - quality still 2400x1080: 971 s;
+  - cheap frame 1280x720: about 33 s;
+  - EEVEE: 30–500 s a frame (unusable without a graphics card).
+
+For a film of about 90 s (24 fps, 2,160 frames):
+
+| Method | Cloud CPU | RTX 3050 6 GB (estimate) |
+|---|---|---|
+| Full quality, every frame | 3–4 weeks | about 1–1.5 days (about 15 h with fewer samples + denoiser) |
+| One quality still per shot + 2.5D camera slide | about 9 h | under 1 h |
+| Every frame at 720p, 16 samples | about 20 h | about 1.5 h |
+| EEVEE (a step below Cycles) | not usable | about 1–2 h |
+
+The estimates come from Blender's public benchmark (opendata.blender.org: RTX 3050 laptop about 1,620 points with
+OptiX in Blender 4.5, the desktop 8 GB card about 2,000). The cloud CPU was estimated at about 100–120 points, not
+measured. So the card should be about 12–18x faster. A laptop card can slow down when hot on long renders: plan on
+the longer end. The scene used about 2 GB of memory on the CPU, so it should fit in 6 GB of graphics memory.
+
+## 6. Next steps, in order
+
+1. **Check the card** (step 4 above). Then render `master` and `kitchen` at final quality and look at them beside
+   the reference frames named in `docs/film/BRIEF.md` section 10.
+2. **Style the other rooms** as in BRIEF section 4, in the same palette:
+   - foyer, stair, walkway, sitting room with seat steps, balcony;
+   - the front: a garden, real hedges, a better car, a blue-hour version for the finale.
+3. **The film** (BRIEF sections 1b, 5, 8, 9):
+   - **Shots:** 27 shots on 3 s music bars, about 93 s (shot list in BRIEF section 9).
+   - **Camera:** constant-speed moves cut mid-move with no easing. Sideways about 2.2 % of the frame width per
+     second, push-ins about 4.2 % scale per second, about 10–15 cm/s at 24 mm. Lens 24–28 mm at 1.1–1.5 m with
+     straight verticals, and 85–100 mm details with shallow depth of field.
+   - **Cuts:** hard cuts and a dip to black between floors; no dissolves.
+   - **Titles:** `tools/film/titles.html` (update its SHOT list to the new timing).
+   - **Music:** `tools/film_music.py` (80 bpm, 3 s bars). It imports `tools/bed.py` from the abuzar-video-studio
+     repo.
+   - **Sound:** -14 LUFS.
+   - **Delivery:** the film goes to the owner as a file, not into this public repo.
+4. **Website (paused)**: bring the new look to the live model:
+   - export the styled rooms from Blender as GLB, in plan feet, with the material names kept;
+   - rebuild those materials in three.js by name;
+   - shrink the files for phones (gltf-transform, meshopt, WebP textures);
+   - swap them in for those rooms in `src/furniture.js`;
+   - paint the walls beige and the ceilings warm white, with the sage accents, in `src/materials.js`;
+   - check screenshots on a phone-sized and a laptop-sized screen;
+   - deploy by merging to `main` only after the owner says yes.
+
+## 7. Rules that stay
+
+- This repo is **public**. Never commit:
+  - the architect's PDFs (they carry a "not to be copied" note);
+  - the reference videos or frames from them;
+  - the finished film.
+- Everything not on the drawings is a design suggestion: furniture, finishes, lights, trees, the car. It is listed
+  in `DESIGN_NOTES` at the end of `build_scene.py`. Room sizes and levels come only from `public/plan.json`.
+- All models and textures are Poly Haven CC0 (`public/assets/CREDITS.md`, `tools/blender/fetch_assets.py`). The
+  teak texture comes from Abuzar Industries' own yard footage.

@@ -5,6 +5,9 @@ architect's approved plans, "GF PLAN OPT 01" and "FF PLAN OPT 01" (Vinay Consult
 
 ![front](plan/checks/view-front.jpg)
 
+> **Film and new interior look (paused 30 Nov 2026):** the Blender scene, the beige + sage restyle, the reference
+> study and the next steps are on the `blender` branch: start with [`HANDOFF.md`](HANDOFF.md).
+
 ## What you can do
 - **Whole house / Ground / First:** the whole house, or one floor at a time with the walls cut at about 8 ft
   (a dollhouse view).
