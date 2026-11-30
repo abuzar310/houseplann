@@ -1,0 +1,2149 @@
+#!/usr/bin/env python3
+"""Sri Afsar Residence in Blender (Cycles): the house built from public/plan.json, styled ("modern, wood + stone"),
+lit by a physical sun and sky, and rendered as proof stills.
+
+Run with Blender's Python module (pip install bpy==5.2.5 into a Python 3.13 venv) or inside Blender 5.2:
+
+    python tools/blender/build_scene.py --shot living --res 960x540 --samples 64 --out OUT
+    python tools/blender/build_scene.py --shot front  --res 1920x1080 --samples 256 --out OUT --blend OUT/house.blend
+    blender -b -P tools/blender/build_scene.py -- --shot front ...
+
+Extra CC0 assets (Poly Haven) come from tools/blender/fetch_assets.py (--extra <its cache dir>).
+
+Geometry is a port of the web app (src/structure.js, fixtures.js, env.js, furniture.js), so every dimension matches:
+plan units are feet, plan x = north, plan z = east (toward the road), y up. Blender gets metres with
+X = east (road side), Y = north, Z = up:  (x, y, z)_plan  ->  (z, x, y) * 0.3048.
+Everything that is not on the architect's drawings (furniture, finishes, lights, trees, the car) is a design
+suggestion, listed in DESIGN_NOTES at the end of this file.
+"""
+import argparse
+import json
+import math
+import os
+import sys
+import time
+import warnings
+from pathlib import Path
+
+import bpy  # noqa: I001 (bpy first: it provides bmesh and mathutils)
+import bmesh
+from mathutils import Matrix, Vector
+from mathutils.geometry import tessellate_polygon
+
+warnings.filterwarnings("ignore", category=DeprecationWarning)
+
+ROOT = Path(__file__).resolve().parents[2]
+FT = 0.3048
+R = math.pi / 2
+
+
+def V(x, y, z):
+    """plan feet (x north, y up, z east) -> Blender metres (X east, Y north, Z up)"""
+    return Vector((z * FT, x * FT, y * FT))
+
+
+# ====================================================================================================== materials
+class Mats:
+    def __init__(self, tex_dir, extra_dir):
+        self.tex = Path(tex_dir)
+        self.extra = Path(extra_dir) if extra_dir else None
+        self.cache = {}
+        self.images = {}
+
+    def image(self, path, color=True):
+        key = (str(path), color)
+        if key not in self.images:
+            img = bpy.data.images.load(str(path), check_existing=True)
+            if not color:
+                img.colorspace_settings.name = "Non-Color"
+            self.images[key] = img
+        return self.images[key]
+
+    def __getattr__(self, name):
+        if name.startswith("_") or name in ("tex", "extra", "cache", "images"):
+            raise AttributeError(name)
+        if name not in self.cache:
+            self.cache[name] = getattr(self, "make_" + name)()
+        return self.cache[name]
+
+    # ---- node helpers
+    @staticmethod
+    def new(name):
+        m = bpy.data.materials.new(name)
+        m.use_nodes = True
+        nt = m.node_tree
+        nt.nodes.clear()
+        out = nt.nodes.new("ShaderNodeOutputMaterial")
+        return m, nt, out
+
+    @staticmethod
+    def sock(node, name, kind=None, out=False):
+        for s in (node.outputs if out else node.inputs):
+            if s.name == name and (kind is None or s.type == kind):
+                return s
+        raise KeyError(f"{node.bl_idname} has no {'output' if out else 'input'} {name} {kind}")
+
+    def principled(self, name, color=(0.8, 0.8, 0.8), rough=0.5, metal=0.0, **kw):
+        m, nt, out = self.new(name)
+        b = nt.nodes.new("ShaderNodeBsdfPrincipled")
+        b.inputs["Base Color"].default_value = (*color, 1)
+        b.inputs["Roughness"].default_value = rough
+        b.inputs["Metallic"].default_value = metal
+        for k, v in kw.items():
+            b.inputs[k].default_value = v
+        nt.links.new(b.outputs[0], out.inputs["Surface"])
+        return m, nt, b
+
+    def mapping(self, nt, size, rot=0.0, aspect=1.0, offset=(0, 0)):
+        tc = nt.nodes.new("ShaderNodeTexCoord")
+        mp = nt.nodes.new("ShaderNodeMapping")
+        mp.inputs["Scale"].default_value = (1 / size, 1 / (size * aspect), 1)
+        mp.inputs["Rotation"].default_value = (0, 0, rot)
+        mp.inputs["Location"].default_value = (offset[0], offset[1], 0)
+        nt.links.new(tc.outputs["UV"], mp.inputs["Vector"])
+        return mp
+
+    def pbr(self, name, folder, size, tint=(1, 1, 1), rough=None, rough_mult=1.0, normal=1.0, rot=0.0, ao=0.6,
+            aspect=1.0, base=None, coat=0.0, sheen=0.0, maps=("diff", "nor", "arm"), spec=0.5):
+        """A Poly Haven set (diff, nor (OpenGL), arm = AO/roughness/metal) mapped in metres on the mesh's UVs."""
+        folder = Path(folder)
+        m, nt, b = self.principled(name)
+        mp = self.mapping(nt, size, rot, aspect)
+        L = nt.links.new
+        if "diff" in maps and base is None:
+            d = nt.nodes.new("ShaderNodeTexImage")
+            d.image = self.image(folder / "diff.jpg")
+            L(mp.outputs[0], d.inputs[0])
+            col = d.outputs["Color"]
+            if tint != (1, 1, 1):
+                mix = nt.nodes.new("ShaderNodeMix")
+                mix.data_type = "RGBA"
+                mix.blend_type = "MULTIPLY"
+                mix.inputs[0].default_value = 1.0
+                L(col, self.sock(mix, "A", "RGBA"))
+                self.sock(mix, "B", "RGBA").default_value = (*tint, 1)
+                col = self.sock(mix, "Result", "RGBA", out=True)
+        else:
+            col = None
+        if "arm" in maps:
+            a = nt.nodes.new("ShaderNodeTexImage")
+            a.image = self.image(folder / "arm.jpg", color=False)
+            L(mp.outputs[0], a.inputs[0])
+            sep = nt.nodes.new("ShaderNodeSeparateColor")
+            L(a.outputs["Color"], sep.inputs[0])
+            if rough is None:
+                mul = nt.nodes.new("ShaderNodeMath")
+                mul.operation = "MULTIPLY"
+                mul.use_clamp = True
+                L(sep.outputs["Green"], mul.inputs[0])
+                mul.inputs[1].default_value = rough_mult
+                L(mul.outputs[0], b.inputs["Roughness"])
+            if col is not None and ao > 0:
+                # ambient occlusion from the map, softened
+                aom = nt.nodes.new("ShaderNodeMix")
+                aom.data_type = "RGBA"
+                aom.blend_type = "MULTIPLY"
+                aom.inputs[0].default_value = ao
+                L(col, self.sock(aom, "A", "RGBA"))
+                L(sep.outputs["Red"], self.sock(aom, "B", "RGBA"))
+                col = self.sock(aom, "Result", "RGBA", out=True)
+        if rough is not None:
+            b.inputs["Roughness"].default_value = rough
+        if col is not None:
+            L(col, b.inputs["Base Color"])
+        elif base is not None:
+            b.inputs["Base Color"].default_value = (*base, 1)
+        if "nor" in maps and normal > 0:
+            n = nt.nodes.new("ShaderNodeTexImage")
+            n.image = self.image(folder / "nor.jpg", color=False)
+            L(mp.outputs[0], n.inputs[0])
+            nm = nt.nodes.new("ShaderNodeNormalMap")
+            nm.inputs["Strength"].default_value = normal
+            L(n.outputs["Color"], nm.inputs["Color"])
+            L(nm.outputs[0], b.inputs["Normal"])
+            if coat:
+                L(nm.outputs[0], b.inputs["Coat Normal"]) if False else None
+        if coat:
+            b.inputs["Coat Weight"].default_value = coat
+            b.inputs["Coat Roughness"].default_value = 0.08
+        if sheen:
+            b.inputs["Sheen Weight"].default_value = sheen
+            b.inputs["Sheen Roughness"].default_value = 0.4
+        b.inputs["Specular IOR Level"].default_value = spec
+        return m
+
+    def T(self, sub):
+        return self.tex / sub
+
+    def X(self, sub):
+        return self.extra / "tex" / sub
+
+    def plaster_like(self, name, color, rough=0.9, normal=0.15, size=2.0):
+        return self.pbr(name, self.T("plastered_wall_04"), size, base=color, rough=rough, normal=normal,
+                        maps=("nor",))
+
+    # ---- walls
+    def make_plaster(self):    # inside walls: warm greige (owner's choice)
+        return self.plaster_like("plaster greige", (0.69, 0.62, 0.54), rough=0.92, normal=0.12)
+
+    def make_paint(self):      # outside paint, warm white
+        return self.plaster_like("paint (outside)", (0.84, 0.81, 0.76), rough=0.85, normal=0.3)
+
+    def make_paintWarm(self):
+        return self.plaster_like("paint warm grey", (0.6, 0.56, 0.5), rough=0.85, normal=0.3)
+
+    def make_ceiling(self):
+        return self.plaster_like("ceiling", (0.86, 0.84, 0.8), rough=0.95, normal=0.05)
+
+    def make_stone(self):
+        return self.pbr("stone cladding", self.T("castle_wall_slates"), 1.4, tint=(1.0, 0.93, 0.85), normal=1.3)
+
+    def make_plinth(self):
+        return self.pbr("plinth stone", self.T("castle_wall_slates"), 1.0, tint=(0.62, 0.6, 0.57), normal=1.3)
+
+    def teak_mat(self, name, rot):
+        # the yard's teak face (1024 x 405 px), oiled: deeper, warmer, a soft sheen
+        img = self.T("teak") / "teak-face.jpg"
+        m, nt, b = self.principled(name, rough=0.42)
+        mp = self.mapping(nt, 1.6, rot, aspect=405 / 1024)
+        d = nt.nodes.new("ShaderNodeTexImage")
+        d.image = self.image(img)
+        nt.links.new(mp.outputs[0], d.inputs[0])
+        hsv = nt.nodes.new("ShaderNodeHueSaturation")
+        hsv.inputs["Saturation"].default_value = 1.25
+        hsv.inputs["Value"].default_value = 1.0
+        nt.links.new(d.outputs[0], hsv.inputs["Color"])
+        mix = nt.nodes.new("ShaderNodeMix")
+        mix.data_type = "RGBA"
+        mix.blend_type = "MULTIPLY"
+        mix.inputs[0].default_value = 1.0
+        nt.links.new(hsv.outputs[0], self.sock(mix, "A", "RGBA"))
+        self.sock(mix, "B", "RGBA").default_value = (0.62, 0.40, 0.22, 1)
+        nt.links.new(self.sock(mix, "Result", "RGBA", out=True), b.inputs["Base Color"])
+        bump = nt.nodes.new("ShaderNodeBump")
+        bump.inputs["Strength"].default_value = 0.08
+        bw = nt.nodes.new("ShaderNodeRGBToBW")
+        nt.links.new(d.outputs[0], bw.inputs[0])
+        nt.links.new(bw.outputs[0], bump.inputs["Height"])
+        nt.links.new(bump.outputs[0], b.inputs["Normal"])
+        b.inputs["Coat Weight"].default_value = 0.25
+        b.inputs["Coat Roughness"].default_value = 0.25
+        return m
+
+    def make_teak(self):
+        return self.teak_mat("teak", 0.0)
+
+    def make_teakClad(self):   # grain up the wall
+        return self.teak_mat("teak vertical", R)
+
+    def make_coping(self):
+        return self.principled("coping", (0.06, 0.055, 0.05), 0.6)[0]
+
+    def make_bathWall(self):
+        return self.pbr("bathroom wall tiles", self.T("floor_tiles_09"), 0.9, tint=(0.95, 0.94, 0.92))
+
+    # ---- floors
+    def make_wood(self):
+        return self.pbr("wood floor", self.T("laminate_floor_02"), 1.8, rough_mult=0.8)
+
+    def make_woodWarm(self):
+        return self.pbr("warm wood floor", self.T("laminate_floor_03"), 1.8, rough_mult=0.8)
+
+    def make_marble(self):     # large-format warm limestone, honed
+        return self.pbr("limestone floor", self.T("marble_01"), 3.4, tint=(1.0, 0.97, 0.93), rough=0.32,
+                        normal=0.5, ao=0.4)
+
+    def make_granite(self):
+        return self.pbr("granite", self.T("granite_tile"), 1.2, tint=(0.75, 0.72, 0.7), rough_mult=0.6)
+
+    def make_bath(self):
+        return self.pbr("bathroom tiles", self.T("floor_tiles_09"), 0.9)
+
+    def make_kitchen(self):
+        return self.pbr("kitchen tiles", self.T("floor_tiles_02"), 1.5)
+
+    def make_stoneOut(self):
+        return self.pbr("outdoor tiles", self.T("floor_tiles_04"), 1.8, tint=(0.85, 0.82, 0.78))
+
+    def make_pavers(self):
+        return self.pbr("pavers", self.T("patterned_brick_floor"), 1.8, tint=(0.8, 0.78, 0.76))
+
+    def make_lawn(self):
+        return self.pbr("lawn", self.T("leafy_grass"), 1.6, tint=(0.62, 0.78, 0.42), normal=1.0)
+
+    def make_pebble(self):
+        return self.pbr("pebbles", self.T("pebble_cemented_floor"), 1.2)
+
+    def make_concrete(self):
+        return self.pbr("concrete", self.T("concrete_floor_02"), 3.0, tint=(0.92, 0.9, 0.87), normal=0.6)
+
+    def make_roofTile(self):
+        return self.pbr("roof tiles", self.T("floor_tiles_04"), 1.2, tint=(0.95, 0.93, 0.9))
+
+    def make_asphalt(self):
+        return self.pbr("road", self.T("asphalt_02"), 5.0, tint=(0.55, 0.55, 0.55), normal=0.8)
+
+    def make_deck(self):
+        return self.pbr("pool deck", self.T("wood_floor_deck"), 1.5)
+
+    def make_rubber(self):
+        return self.principled("gym rubber floor", (0.04, 0.045, 0.05), 0.95)[0]
+
+    def make_soil(self):
+        return self.pbr("soil", self.T("pebble_cemented_floor"), 0.8, tint=(0.35, 0.25, 0.18), rough=0.95)
+
+    def make_poolTile(self):
+        return self.pbr("pool tiles", self.T("floor_tiles_09"), 0.6, tint=(0.55, 0.85, 0.92))
+
+    # ---- glass, metal, water
+    def make_glass(self):
+        """Thin architectural glass: Fresnel reflection over a clear see-through layer, no refraction offset.
+        Shadow rays pass (so the sun comes through as direct light, without caustic noise)."""
+        m, nt, out = self.new("glass")
+        L = nt.links.new
+        tr = nt.nodes.new("ShaderNodeBsdfTransparent")
+        tr.inputs[0].default_value = (0.86, 0.9, 0.88, 1)
+        gl = nt.nodes.new("ShaderNodeBsdfGlossy")
+        gl.inputs["Roughness"].default_value = 0.0
+        fr = nt.nodes.new("ShaderNodeLayerWeight")
+        fr.inputs["Blend"].default_value = 0.12
+        mix = nt.nodes.new("ShaderNodeMixShader")
+        L(fr.outputs["Fresnel"], mix.inputs[0])
+        L(tr.outputs[0], mix.inputs[1])
+        L(gl.outputs[0], mix.inputs[2])
+        lp = nt.nodes.new("ShaderNodeLightPath")
+        mix2 = nt.nodes.new("ShaderNodeMixShader")
+        L(lp.outputs["Is Shadow Ray"], mix2.inputs[0])
+        L(mix.outputs[0], mix2.inputs[1])
+        tr2 = nt.nodes.new("ShaderNodeBsdfTransparent")
+        tr2.inputs[0].default_value = (0.9, 0.93, 0.92, 1)
+        L(tr2.outputs[0], mix2.inputs[2])
+        L(mix2.outputs[0], out.inputs["Surface"])
+        m.blend_method = "BLEND" if hasattr(m, "blend_method") else None
+        return m
+
+    def make_frame(self):
+        return self.principled("black aluminium", (0.035, 0.035, 0.038), 0.35, 0.7)[0]
+
+    def make_steel(self):
+        return self.principled("brushed steel", (0.62, 0.62, 0.6), 0.28, 1.0)[0]
+
+    def make_water(self):
+        m, nt, out = self.new("water")
+        b = nt.nodes.new("ShaderNodeBsdfPrincipled")
+        b.inputs["Base Color"].default_value = (0.2, 0.55, 0.6, 1)
+        b.inputs["Roughness"].default_value = 0.02
+        b.inputs["Transmission Weight"].default_value = 1.0
+        b.inputs["IOR"].default_value = 1.333
+        nz = nt.nodes.new("ShaderNodeTexNoise")
+        nz.inputs["Scale"].default_value = 3.0
+        bump = nt.nodes.new("ShaderNodeBump")
+        bump.inputs["Strength"].default_value = 0.15
+        nt.links.new(nz.outputs[0], bump.inputs["Height"])
+        nt.links.new(bump.outputs[0], b.inputs["Normal"])
+        nt.links.new(b.outputs[0], out.inputs["Surface"])
+        return m
+
+    # ---- furniture basics
+    def cloth(self, name, color, folder="cotton_jersey", size=0.5, normal=0.6, sheen=0.5, rough=0.85):
+        f = self.X(folder) if self.extra and self.X(folder).exists() else None
+        if f is None:
+            return self.principled(name, color, rough, **{"Sheen Weight": sheen})[0]
+        return self.pbr(name, f, size, base=color, rough=rough, normal=normal, sheen=sheen, maps=("nor",))
+
+    def make_fabric(self):
+        return self.cloth("fabric oatmeal", (0.55, 0.49, 0.41))
+
+    def make_fabricDark(self):
+        return self.cloth("fabric charcoal", (0.09, 0.09, 0.09))
+
+    def make_linen(self):
+        return self.cloth("bed linen", (0.8, 0.78, 0.74), folder="rough_linen", size=0.4)
+
+    def make_counter(self):
+        return self.pbr("counter granite", self.T("granite_tile"), 1.0, tint=(0.35, 0.34, 0.33), rough_mult=0.4)
+
+    def make_white(self):
+        return self.principled("white ceramic", (0.86, 0.86, 0.84), 0.15, **{"Coat Weight": 0.5})[0]
+
+    def make_black(self):
+        return self.principled("black", (0.012, 0.012, 0.012), 0.35)[0]
+
+    def make_leaf(self):
+        return self.principled("leaf", (0.06, 0.16, 0.04), 0.6, **{"Subsurface Weight": 0.0})[0]
+
+    def make_pot(self):
+        return self.principled("clay pot", (0.36, 0.22, 0.15), 0.8)[0]
+
+    # ---- styling materials
+    def make_sofa(self):
+        return self.cloth("sofa boucle", (0.52, 0.47, 0.4), folder="cotton_jersey", size=0.35, normal=0.8, sheen=0.6)
+
+    def make_rug(self):
+        return self.cloth("rug wool", (0.5, 0.45, 0.37), folder="poly_wool_herringbone", size=0.6, normal=1.0,
+                           sheen=0.4, rough=0.95)
+
+    def make_velvetOchre(self):
+        return self.cloth("velvet ochre", (0.42, 0.2, 0.05), folder="velour_velvet", size=0.4, normal=0.5, sheen=1.0,
+                           rough=0.7)
+
+    def make_velvetOlive(self):
+        return self.cloth("velvet olive", (0.17, 0.18, 0.09), folder="velour_velvet", size=0.4, normal=0.5,
+                           sheen=1.0, rough=0.7)
+
+    def make_teddy(self):
+        return self.cloth("boucle cream", (0.75, 0.71, 0.63), folder="curly_teddy_natural", size=0.25, normal=1.2,
+                           sheen=0.6, rough=0.95)
+
+    def make_knit(self):
+        return self.cloth("knit throw", (0.66, 0.61, 0.53), folder="waffle_pique_cotton", size=0.25, normal=1.4,
+                           sheen=0.4, rough=0.95)
+
+    def make_drape(self):
+        return self.cloth("drapes taupe", (0.2, 0.16, 0.12), folder="rough_linen", size=0.5, normal=0.7, sheen=0.5,
+                           rough=0.9)
+
+    def make_sheer(self):
+        """Sheer white voile: translucent, partly see-through; lets light through to the room."""
+        m, nt, out = self.new("sheer voile")
+        L = nt.links.new
+        tl = nt.nodes.new("ShaderNodeBsdfTranslucent")
+        tl.inputs[0].default_value = (0.92, 0.9, 0.86, 1)
+        df = nt.nodes.new("ShaderNodeBsdfDiffuse")
+        df.inputs[0].default_value = (0.85, 0.83, 0.8, 1)
+        tr = nt.nodes.new("ShaderNodeBsdfTransparent")
+        m1 = nt.nodes.new("ShaderNodeMixShader")
+        m1.inputs[0].default_value = 0.45
+        L(df.outputs[0], m1.inputs[1])
+        L(tl.outputs[0], m1.inputs[2])
+        m2 = nt.nodes.new("ShaderNodeMixShader")
+        m2.inputs[0].default_value = 0.62    # 62 % open weave
+        L(m1.outputs[0], m2.inputs[1])
+        L(tr.outputs[0], m2.inputs[2])
+        L(m2.outputs[0], out.inputs["Surface"])
+        return m
+
+    def make_marbleWarm(self):
+        """Warm grey marble slab (procedural veins) for the TV wall."""
+        m, nt, b = self.principled("marble warm grey", rough=0.18)
+        L = nt.links.new
+        tc = nt.nodes.new("ShaderNodeTexCoord")
+        mp = nt.nodes.new("ShaderNodeMapping")
+        mp.inputs["Scale"].default_value = (0.9, 0.9, 0.9)
+        L(tc.outputs["Object"], mp.inputs[0])
+        wave = nt.nodes.new("ShaderNodeTexWave")
+        wave.inputs["Scale"].default_value = 0.9
+        wave.inputs["Distortion"].default_value = 14.0
+        wave.inputs["Detail"].default_value = 6.0
+        wave.inputs["Detail Scale"].default_value = 1.6
+        L(mp.outputs[0], wave.inputs["Vector"])
+        ramp = nt.nodes.new("ShaderNodeValToRGB")
+        ramp.color_ramp.elements[0].position = 0.0
+        ramp.color_ramp.elements[0].color = (0.36, 0.33, 0.3, 1)
+        ramp.color_ramp.elements[1].position = 0.12
+        ramp.color_ramp.elements[1].color = (0.52, 0.49, 0.45, 1)
+        e = ramp.color_ramp.elements.new(0.6)
+        e.color = (0.58, 0.55, 0.5, 1)
+        L(wave.outputs["Fac"], ramp.inputs[0])
+        nz = nt.nodes.new("ShaderNodeTexNoise")
+        nz.inputs["Scale"].default_value = 3.0
+        L(mp.outputs[0], nz.inputs["Vector"])
+        mix = nt.nodes.new("ShaderNodeMix")
+        mix.data_type = "RGBA"
+        mix.blend_type = "OVERLAY"
+        mix.inputs[0].default_value = 0.25
+        L(ramp.outputs[0], self.sock(mix, "A", "RGBA"))
+        L(nz.outputs["Color"], self.sock(mix, "B", "RGBA"))
+        L(self.sock(mix, "Result", "RGBA", out=True), b.inputs["Base Color"])
+        b.inputs["Coat Weight"].default_value = 0.3
+        b.inputs["Coat Roughness"].default_value = 0.05
+        return m
+
+    def make_travertine(self):
+        return self.pbr("travertine", self.T("marble_01"), 1.2, tint=(0.95, 0.9, 0.82), rough=0.4, normal=1.0)
+
+    def make_screen(self):
+        return self.principled("tv screen", (0.004, 0.004, 0.005), 0.08, **{"Coat Weight": 1.0,
+                                                                           "Coat Roughness": 0.02})[0]
+
+    def make_brass(self):
+        return self.principled("brushed brass", (0.75, 0.55, 0.3), 0.3, 1.0)[0]
+
+    def make_ceramicW(self):
+        return self.principled("matte ceramic", (0.75, 0.72, 0.66), 0.55)[0]
+
+    def make_ceramicT(self):
+        return self.principled("terracotta", (0.42, 0.2, 0.1), 0.75)[0]
+
+    def make_potStone(self):
+        return self.pbr("stone pot", self.T("concrete_floor_02"), 0.8, tint=(0.62, 0.58, 0.52), normal=1.0)
+
+    def make_paper(self):
+        return self.principled("book pages", (0.8, 0.77, 0.7), 0.8)[0]
+
+    def make_carPaint(self):
+        return self.principled("car paint", (0.03, 0.06, 0.12), 0.25, 0.6,
+                               **{"Coat Weight": 1.0, "Coat Roughness": 0.03})[0]
+
+    def make_tyre(self):
+        return self.principled("tyre", (0.015, 0.015, 0.015), 0.75)[0]
+
+    def make_tint(self):       # tinted car glass
+        m, nt, b = self.principled("tinted glass", (0.01, 0.012, 0.014), 0.03, **{"Coat Weight": 1.0,
+                                                                                    "Coat Roughness": 0.0})
+        return m
+
+    def make_chrome(self):
+        return self.principled("chrome", (0.8, 0.8, 0.8), 0.08, 1.0)[0]
+
+    def make_hedge(self):
+        m, nt, b = self.principled("hedge", (0.05, 0.12, 0.03), 0.6)
+        L = nt.links.new
+        tc = nt.nodes.new("ShaderNodeTexCoord")
+        vor = nt.nodes.new("ShaderNodeTexVoronoi")
+        vor.inputs["Scale"].default_value = 60.0
+        L(tc.outputs["Object"], vor.inputs["Vector"])
+        ramp = nt.nodes.new("ShaderNodeValToRGB")
+        ramp.color_ramp.elements[0].color = (0.02, 0.06, 0.012, 1)
+        ramp.color_ramp.elements[1].color = (0.12, 0.22, 0.05, 1)
+        L(vor.outputs["Distance"], ramp.inputs[0])
+        L(ramp.outputs[0], b.inputs["Base Color"])
+        bump = nt.nodes.new("ShaderNodeBump")
+        bump.inputs["Strength"].default_value = 0.9
+        L(vor.outputs["Distance"], bump.inputs["Height"])
+        L(bump.outputs[0], b.inputs["Normal"])
+        b.inputs["Subsurface Weight"].default_value = 0.2
+        return m
+
+    def make_grass(self):
+        m, nt, b = self.principled("grass blades", (0.09, 0.2, 0.04), 0.55)
+        b.inputs["Subsurface Weight"].default_value = 0.1
+        nt.nodes.new("ShaderNodeHairInfo")
+        return m
+
+    def make_flowerW(self):
+        return self.principled("white petals", (0.85, 0.83, 0.78), 0.5, **{"Subsurface Weight": 0.3})[0]
+
+    def make_stem(self):
+        return self.principled("stem", (0.12, 0.16, 0.05), 0.6)[0]
+
+    def make_canvasArt(self):
+        """An abstract canvas in the house palette: warm ochre and charcoal fields with brushy edges."""
+        m, nt, b = self.principled("art canvas", rough=0.85)
+        L = nt.links.new
+        tc = nt.nodes.new("ShaderNodeTexCoord")
+        sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+        L(tc.outputs["UV"], sep.inputs[0])
+        nz = nt.nodes.new("ShaderNodeTexNoise")
+        nz.inputs["Scale"].default_value = 6.0
+        nz.inputs["Detail"].default_value = 8.0
+        L(tc.outputs["UV"], nz.inputs["Vector"])
+        add = nt.nodes.new("ShaderNodeMath")
+        add.operation = "MULTIPLY_ADD"
+        L(nz.outputs["Fac"], add.inputs[0])
+        add.inputs[1].default_value = 0.18
+        L(sep.outputs["Y"], add.inputs[2])
+        ramp = nt.nodes.new("ShaderNodeValToRGB")
+        cr = ramp.color_ramp
+        cr.interpolation = "CONSTANT"
+        cr.elements[0].position = 0.0
+        cr.elements[0].color = (0.05, 0.045, 0.04, 1)
+        cr.elements[1].position = 0.38
+        cr.elements[1].color = (0.42, 0.2, 0.07, 1)
+        e = cr.elements.new(0.62)
+        e.color = (0.75, 0.68, 0.56, 1)
+        e = cr.elements.new(0.82)
+        e.color = (0.55, 0.42, 0.3, 1)
+        L(add.outputs[0], ramp.inputs[0])
+        L(ramp.outputs[0], b.inputs["Base Color"])
+        return m
+
+    def emit(self, name, kelvin=2700, strength=10.0, visible_color=None):
+        m, nt, out = self.new(name)
+        bb = nt.nodes.new("ShaderNodeBlackbody")
+        bb.inputs[0].default_value = kelvin
+        em = nt.nodes.new("ShaderNodeEmission")
+        em.inputs["Strength"].default_value = strength
+        nt.links.new(bb.outputs[0], em.inputs["Color"])
+        nt.links.new(em.outputs[0], out.inputs["Surface"])
+        return m
+
+    def make_opal(self):
+        """Opal glass globe, lit from inside: emission seen through a glossy shell."""
+        m, nt, out = self.new("opal globe")
+        bb = nt.nodes.new("ShaderNodeBlackbody")
+        bb.inputs[0].default_value = 2800
+        em = nt.nodes.new("ShaderNodeEmission")
+        em.inputs["Strength"].default_value = 6.0
+        nt.links.new(bb.outputs[0], em.inputs["Color"])
+        gl = nt.nodes.new("ShaderNodeBsdfGlossy")
+        gl.inputs["Roughness"].default_value = 0.05
+        fr = nt.nodes.new("ShaderNodeLayerWeight")
+        fr.inputs["Blend"].default_value = 0.1
+        mix = nt.nodes.new("ShaderNodeMixShader")
+        nt.links.new(fr.outputs["Fresnel"], mix.inputs[0])
+        nt.links.new(em.outputs[0], mix.inputs[1])
+        nt.links.new(gl.outputs[0], mix.inputs[2])
+        nt.links.new(mix.outputs[0], out.inputs["Surface"])
+        return m
+
+    def make_led(self):
+        return self.emit("LED strip 2700K", 2700, 40.0)
+
+    def make_lampshade(self):
+        m, nt, out = self.new("linen lampshade")
+        tl = nt.nodes.new("ShaderNodeBsdfTranslucent")
+        tl.inputs[0].default_value = (0.85, 0.75, 0.6, 1)
+        df = nt.nodes.new("ShaderNodeBsdfDiffuse")
+        df.inputs[0].default_value = (0.75, 0.7, 0.62, 1)
+        mix = nt.nodes.new("ShaderNodeMixShader")
+        mix.inputs[0].default_value = 0.5
+        nt.links.new(df.outputs[0], mix.inputs[1])
+        nt.links.new(tl.outputs[0], mix.inputs[2])
+        nt.links.new(mix.outputs[0], out.inputs["Surface"])
+        return m
+
+
+# ====================================================================================================== mesh building
+class MB:
+    """Collects plan-space boxes, quads and slabs into one mesh object with a material per face."""
+
+    def __init__(self, name, coll):
+        self.name, self.coll = name, coll
+        self.verts, self.faces, self.fmat, self.mats = [], [], [], []
+
+    def mi(self, mat):
+        if mat not in self.mats:
+            self.mats.append(mat)
+        return self.mats.index(mat)
+
+    def poly(self, pts, mat):
+        base = len(self.verts)
+        self.verts += [V(*p) for p in pts]
+        self.faces.append(tuple(range(base, base + len(pts))))
+        self.fmat.append(self.mi(mat))
+
+    def box(self, x1, y1, z1, x2, y2, z2, mats, xf=None):
+        """axis-aligned plan box; mats = one material or 6 (+x, -x, +y, -y, +z, -z); xf maps plan points"""
+        if x2 - x1 < 1e-4 or y2 - y1 < 1e-4 or z2 - z1 < 1e-4:
+            return
+        if not isinstance(mats, (list, tuple)):
+            mats = [mats] * 6
+        f = xf or (lambda p: p)
+        faces = [
+            [(x2, y1, z2), (x2, y1, z1), (x2, y2, z1), (x2, y2, z2)],
+            [(x1, y1, z1), (x1, y1, z2), (x1, y2, z2), (x1, y2, z1)],
+            [(x1, y2, z2), (x2, y2, z2), (x2, y2, z1), (x1, y2, z1)],
+            [(x1, y1, z1), (x2, y1, z1), (x2, y1, z2), (x1, y1, z2)],
+            [(x1, y1, z2), (x2, y1, z2), (x2, y2, z2), (x1, y2, z2)],
+            [(x2, y1, z1), (x1, y1, z1), (x1, y2, z1), (x2, y2, z1)],
+        ]
+        for pts, m in zip(faces, mats):
+            if m is None:
+                continue
+            self.poly([f(p) for p in pts], m)
+
+    def slab(self, outer, holes, y0, y1, mats):
+        """polygon (plan x, z) with holes from y0 to y1; mats = (top, bottom, sides)"""
+        rings = [clean_ring(outer)] + [clean_ring(h) for h in (holes or [])]
+        rings = [r for r in rings if len(r) >= 3]
+        pts = [p for r in rings for p in r]
+        tris = tessellate_polygon([[Vector((x, z, 0)) for x, z in r] for r in rings])
+        top, bot, side = mats
+        for a, b, c in tris:
+            A, B, C = pts[a], pts[b], pts[c]
+            ny = (B[1] - A[1]) * (C[0] - A[0]) - (B[0] - A[0]) * (C[1] - A[1])
+            if abs(ny) < 1e-9:
+                continue
+            tri = (A, B, C) if ny > 0 else (A, C, B)
+            if top:
+                self.poly([(p[0], y1, p[1]) for p in tri], top)
+            if bot:
+                self.poly([(p[0], y0, p[1]) for p in reversed(tri)], bot)
+        if not side:
+            return
+        outer_r = rings[0]
+        hole_rs = rings[1:]
+
+        def inside(x, z):
+            return point_in_poly(x, z, outer_r) and not any(point_in_poly(x, z, h) for h in hole_rs)
+
+        for r in rings:
+            for i in range(len(r)):
+                p, q = r[i], r[(i + 1) % len(r)]
+                dx, dz = q[0] - p[0], q[1] - p[1]
+                ln = math.hypot(dx, dz)
+                if ln < 1e-6:
+                    continue
+                nx, nz = dz / ln, -dx / ln
+                mx, mz = (p[0] + q[0]) / 2, (p[1] + q[1]) / 2
+                if inside(mx + nx * 0.01, mz + nz * 0.01):
+                    nx, nz = -nx, -nz
+                quad = [(p[0], y0, p[1]), (q[0], y0, q[1]), (q[0], y1, q[1]), (p[0], y1, p[1])]
+                # orient so the face normal points along (nx, nz)
+                e1 = (dx, 0, dz)
+                e2 = (0, y1 - y0, 0)
+                cx, cz = e1[1] * e2[2] - e1[2] * e2[1], e1[0] * e2[1] - e1[1] * e2[0]
+                if cx * nx + cz * nz < 0:
+                    quad = quad[::-1]
+                self.poly(quad, side)
+
+    def finish(self, smooth=False, uv_scale=1.0):
+        if not self.faces:
+            return None
+        me = bpy.data.meshes.new(self.name)
+        me.from_pydata([tuple(v) for v in self.verts], [], self.faces)
+        for m in self.mats:
+            me.materials.append(m)
+        me.polygons.foreach_set("material_index", self.fmat)
+        box_uv(me, uv_scale)
+        me.validate()
+        ob = bpy.data.objects.new(self.name, me)
+        self.coll.objects.link(ob)
+        if smooth:
+            for p in me.polygons:
+                p.use_smooth = True
+        return ob
+
+
+def clean_ring(r):
+    out = []
+    for p in r:
+        if not out or math.hypot(p[0] - out[-1][0], p[1] - out[-1][1]) > 0.004:
+            out.append((p[0], p[1]))
+    if len(out) > 2 and math.hypot(out[0][0] - out[-1][0], out[0][1] - out[-1][1]) < 0.004:
+        out.pop()
+    return out
+
+
+def box_uv(me, scale=1.0):
+    """UVs in metres, projected along each face's dominant axis (like the app's world-space UVs)."""
+    uv = me.uv_layers.new(name="UVMap")
+    co = [v.co for v in me.vertices]
+    data = uv.data
+    for p in me.polygons:
+        n = p.normal
+        ax = max(range(3), key=lambda i: abs(n[i]))
+        for li in p.loop_indices:
+            c = co[me.loops[li].vertex_index]
+            if ax == 0:
+                u, v = (c.y if n.x > 0 else -c.y), c.z
+            elif ax == 1:
+                u, v = (-c.x if n.y > 0 else c.x), c.z
+            else:
+                u, v = c.x, (c.y if n.z > 0 else -c.y)
+            data[li].uv = (u * scale, v * scale)
+
+
+def point_in_poly(x, z, poly):
+    inside = False
+    j = len(poly) - 1
+    for i in range(len(poly)):
+        xi, zi = poly[i][0], poly[i][1]
+        xj, zj = poly[j][0], poly[j][1]
+        if (zi > z) != (zj > z) and x < (xj - xi) * (z - zi) / (zj - zi) + xi:
+            inside = not inside
+        j = i
+    return inside
+
+
+def in_rect(x, z, r, pad=0.0):
+    return r[0] - pad <= x <= r[2] + pad and r[1] - pad <= z <= r[3] + pad
+
+
+# ====================================================================================================== objects
+def coll(name, parent=None):
+    c = bpy.data.collections.new(name)
+    (parent or bpy.context.scene.collection).children.link(c)
+    return c
+
+
+def link(ob, c):
+    c.objects.link(ob)
+    return ob
+
+
+def mesh_obj(name, bm, mats, c, smooth=False):
+    me = bpy.data.meshes.new(name)
+    bm.to_mesh(me)
+    bm.free()
+    for m in mats:
+        me.materials.append(m)
+    if smooth:
+        for p in me.polygons:
+            p.use_smooth = True
+    ob = bpy.data.objects.new(name, me)
+    c.objects.link(ob)
+    return ob
+
+
+def rbox(name, size, loc, mat, c, bevel=0.01, segs=3, rot=(0, 0, 0), sub=0, smooth=True, uv=1.0, wn=True):
+    """a bevelled box (metres, centred at loc), soft if sub > 0"""
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=1.0)
+    for v in bm.verts:
+        v.co = Vector((v.co.x * size[0], v.co.y * size[1], v.co.z * size[2]))
+    ob = mesh_obj(name, bm, [mat], c, smooth=smooth)
+    box_uv(ob.data, uv)
+    ob.location = loc
+    ob.rotation_euler = rot
+    if bevel > 0:
+        md = ob.modifiers.new("bevel", "BEVEL")
+        md.width = bevel
+        md.segments = segs
+        md.limit_method = "NONE"
+    if sub:
+        md = ob.modifiers.new("soft", "SUBSURF")
+        md.levels = sub
+        md.render_levels = sub
+    elif wn and smooth:
+        md = ob.modifiers.new("wn", "WEIGHTED_NORMAL")
+        md.keep_sharp = True
+    return ob
+
+
+def cyl(name, r, h, loc, mat, c, verts=48, bevel=0.0, r2=None, rot=(0, 0, 0), smooth=True):
+    bm = bmesh.new()
+    bmesh.ops.create_cone(bm, cap_ends=True, segments=verts, radius1=r, radius2=r if r2 is None else r2, depth=h)
+    ob = mesh_obj(name, bm, [mat], c, smooth=smooth)
+    box_uv(ob.data)
+    ob.location = loc
+    ob.rotation_euler = rot
+    if bevel:
+        md = ob.modifiers.new("bevel", "BEVEL")
+        md.width = bevel
+        md.segments = 3
+        md.limit_method = "ANGLE"
+        md.angle_limit = math.radians(40)
+    if smooth:
+        md = ob.modifiers.new("wn", "WEIGHTED_NORMAL")
+        md.keep_sharp = True
+    return ob
+
+
+def sphere(name, r, loc, mat, c, scale=(1, 1, 1), seg=32):
+    bm = bmesh.new()
+    bmesh.ops.create_uvsphere(bm, u_segments=seg, v_segments=seg // 2, radius=r)
+    ob = mesh_obj(name, bm, [mat], c, smooth=True)
+    box_uv(ob.data)
+    ob.location = loc
+    ob.scale = scale
+    return ob
+
+
+def pillow(name, w, h, t, loc, rot, mat, c):
+    """a soft square cushion: w x h, t thick, pinched at the seams"""
+    bm = bmesh.new()
+    bmesh.ops.create_grid(bm, x_segments=14, y_segments=14, size=0.5)
+    # make a closed pillow: front and back sheets joined at the rim
+    verts = list(bm.verts)
+    ret = bmesh.ops.duplicate(bm, geom=list(bm.faces) + list(bm.edges) + verts)
+    back = [e for e in ret["geom"] if isinstance(e, bmesh.types.BMVert)]
+    for v in verts:
+        u, s = v.co.x * 2, v.co.y * 2
+        puff = (1 - u * u) ** 0.7 * (1 - s * s) ** 0.7
+        v.co = Vector((u * w / 2 * (1 - 0.06 * s * s), s * h / 2 * (1 - 0.06 * u * u), t / 2 * puff + 0.004))
+    for v in back:
+        u, s = v.co.x * 2, v.co.y * 2
+        puff = (1 - u * u) ** 0.7 * (1 - s * s) ** 0.7
+        v.co = Vector((u * w / 2 * (1 - 0.06 * s * s), s * h / 2 * (1 - 0.06 * u * u), -t / 2 * puff - 0.004))
+    bmesh.ops.reverse_faces(bm, faces=[f for f in bm.faces if all(v in set(back) for v in f.verts)])
+    bmesh.ops.remove_doubles(bm, verts=list(bm.verts), dist=0.0)
+    ob = mesh_obj(name, bm, [mat], c, smooth=True)
+    box_uv(ob.data, 1.0)
+    md = ob.modifiers.new("soft", "SUBSURF")
+    md.levels = 1
+    md.render_levels = 2
+    ob.location = loc
+    ob.rotation_euler = rot
+    return ob
+
+
+def emissive_strip(name, a, b, width, mat, c, normal=(0, 0, 1)):
+    """a thin emissive quad from a to b (Blender coords), facing `normal`"""
+    a, b, n = Vector(a), Vector(b), Vector(normal).normalized()
+    d = (b - a).normalized()
+    s = d.cross(n).normalized() * width / 2
+    bm = bmesh.new()
+    vs = [bm.verts.new(p) for p in (a - s, b - s, b + s, a + s)]
+    f = bm.faces.new(vs)
+    f.normal_update()
+    if f.normal.dot(n) < 0:
+        f.normal_flip()
+    return mesh_obj(name, bm, [mat], c)
+
+
+# ====================================================================================================== assets
+class Assets:
+    """glTF models imported once each, every mesh (variant) in its own hidden collection, placed as instances."""
+
+    def __init__(self, dirs, root_coll):
+        self.dirs = [Path(d) for d in dirs if d]
+        self.root = root_coll
+        self.variants = {}
+
+    def find(self, name):
+        for d in self.dirs:
+            for p in (d / name / f"{name}_1k.gltf", d / "models" / name / f"{name}_1k.gltf"):
+                if p.exists():
+                    return p
+        return None
+
+    def load(self, name):
+        if name in self.variants:
+            return self.variants[name]
+        path = self.find(name)
+        if not path:
+            print("  (missing asset)", name)
+            self.variants[name] = {}
+            return {}
+        tmp = bpy.data.collections.new("tmp_" + name)
+        bpy.context.scene.collection.children.link(tmp)
+        vl = bpy.context.view_layer
+        vl.active_layer_collection = vl.layer_collection.children[tmp.name]
+        bpy.ops.import_scene.gltf(filepath=str(path))
+        vl.update()
+        out = {}
+        meshes = [o for o in tmp.all_objects if o.type == "MESH"]
+        for o in meshes:
+            mw = o.matrix_world.copy()
+            for p in list(o.users_collection):
+                p.objects.unlink(o)
+            o.parent = None
+            o.matrix_world = mw
+            vc = bpy.data.collections.new(f"asset:{name}:{o.name}")
+            self.root.children.link(vc)
+            vc.objects.link(o)
+            bb = [mw @ Vector(cn) for cn in o.bound_box]
+            vc.instance_offset = Vector(((min(v.x for v in bb) + max(v.x for v in bb)) / 2,
+                                         (min(v.y for v in bb) + max(v.y for v in bb)) / 2, min(v.z for v in bb)))
+            vc["size"] = [max(v[i] for v in bb) - min(v[i] for v in bb) for i in range(3)]
+            out[o.name] = vc
+        for o in list(tmp.all_objects):
+            bpy.data.objects.remove(o)
+        bpy.data.collections.remove(tmp)
+        # one asset collection holding all variants of this model, for whole-model instances
+        self.variants[name] = out
+        return out
+
+    def place(self, name, loc, rot=0.0, scale=1.0, c=None, variant=None, height=None):
+        """an instance of one variant (default: the first / largest), bottom-centre at loc (Blender metres)"""
+        vs = self.load(name)
+        if not vs:
+            return None
+        if variant is None:
+            key = max(vs, key=lambda k: vs[k]["size"][2])
+        else:
+            key = next((k for k in vs if k.endswith(variant)), None) or next(iter(vs))
+        vc = vs[key]
+        if height:
+            scale = height / vc["size"][2]
+        e = bpy.data.objects.new(f"{name}", None)
+        e.instance_type = "COLLECTION"
+        e.instance_collection = vc
+        e.location = loc
+        e.rotation_euler = (0, 0, rot)
+        e.scale = (scale, scale, scale)
+        (c or bpy.context.scene.collection).objects.link(e)
+        return e
+
+
+# ====================================================================================================== the structure
+OUTDOOR = {"Sit-out", "Utility", "Parking", "Pool corridor", "Pool deck", "Swimming pool", "Pebble court", "Porch",
+           "Front yard", "Balcony", "Bedroom 3 sit-out"}
+GF_ROOM_LEVEL = {"Front yard": 0.05, "Parking": 0.25, "Utility": 1.0, "Pebble court": 1.0, "Swimming pool": 1.2}
+FINISH = {"wood": "wood", "marble": "marble", "granite": "granite", "bath": "bath", "kitchen": "kitchen",
+          "stone_out": "stoneOut", "pavers": "pavers", "lawn": "lawn", "pebble": "pebble", "concrete": "concrete",
+          "garden": "soil", "pool": "poolTile", "rubber": "rubber"}
+
+
+def build_structure(plan, M, C):
+    L = plan["levels"]
+    fl = plan["floors"]
+    level = {"gf": L["gf"], "ff": L["ff"]}
+    top = {"gf": L["ff"], "ff": L["roof"]}
+    B = {k: MB(f"structure_{k}", C) for k in ("gf", "ff", "roof")}
+    G = {k: MB(f"glass_{k}", C) for k in ("gf", "ff", "roof")}       # glass on its own object (no shadow casting issue)
+
+    def void_indoor(k, x, z):
+        return any(in_rect(x, z, v["r"]) and any(w in v["name"].lower() for w in ("living", "foyer", "stair"))
+                   for v in fl[k]["voids"])
+
+    def is_outside(k, x, z):
+        if x < 0 or x > 64 or z < 0 or z > 40:
+            return True
+        if void_indoor(k, x, z):
+            return False
+        if any(in_rect(x, z, v["r"]) for v in fl[k]["voids"]):
+            return True
+        room = next((r for r in fl[k]["rooms"] if point_in_poly(x, z, r["poly"])), None)
+        if not room:
+            return (not any(in_rect(x, z, w, 0.02) for w in fl[k]["walls"]) and
+                    not any(f.get("r") and in_rect(x, z, f["r"]) for f in fl[k]["fixtures"]) and
+                    not (k == "ff" and 52 < x < 61.75 and z < 18.75))
+        return room["name"] in OUTDOOR
+
+    def is_bath(k, x, z):
+        return any("toilet" in r["name"].lower() and point_in_poly(x, z, r["poly"]) for r in fl[k]["rooms"])
+
+    def facade(k, d, r):
+        x1, z1, x2, z2 = r
+        front = d == "+z" and z2 > 35
+        if k == "gf" and front and x2 <= 25.6:
+            return M.stone
+        if k == "gf" and d == "-x" and x1 >= 14.5 and x2 <= 15.5:
+            return M.stone
+        if k == "ff" and front and x1 >= 4 and x2 <= 25.6:
+            return M.teakClad
+        if k == "ff" and d == "+x" and x1 >= 61.5:
+            return M.paintWarm
+        if k == "gf" and d == "-z" and z1 < 2.1:
+            return M.paintWarm
+        if k == "ff" and d == "+z" and z1 > 30.5 and z2 < 31.6 and x1 >= 42.4:
+            return M.stone
+        return M.paint
+
+    def wall_mats(k, r):
+        x1, z1, x2, z2 = r
+        probe = {"+x": (x2 + 0.15, (z1 + z2) / 2), "-x": (x1 - 0.15, (z1 + z2) / 2),
+                 "+z": ((x1 + x2) / 2, z2 + 0.15), "-z": ((x1 + x2) / 2, z1 - 0.15)}
+
+        def side(d):
+            px, pz = probe[d]
+            if is_outside(k, px, pz):
+                return facade(k, d, r)
+            if is_bath(k, px, pz):
+                return M.bathWall
+            return M.plaster
+
+        return [side("+x"), side("-x"), M.coping, M.ceiling, side("+z"), side("-z")]
+
+    def same_band(w, r):
+        if w["axis"] == "x":
+            return abs(w["band"][0] - r[1]) < 0.02 and abs(w["band"][1] - r[3]) < 0.02
+        return abs(w["band"][0] - r[0]) < 0.02 and abs(w["band"][1] - r[2]) < 0.02
+
+    for k in ("gf", "ff"):
+        f = fl[k]
+        y0, y1 = level[k], top[k]
+        b, g = B[k], G[k]
+        for r in f["walls"]:
+            wins = [w for w in f["windows"] if same_band(w, r) and
+                    w["a"] < (r[2] if w["axis"] == "x" else r[3]) and w["b"] > (r[0] if w["axis"] == "x" else r[1])]
+            mats = wall_mats(k, r)
+            if not wins:
+                b.box(r[0], y0, r[1], r[2], y1, r[3], mats)
+                continue
+            ax = wins[0]["axis"]
+            lo, hi = (r[0], r[2]) if ax == "x" else (r[1], r[3])
+            cuts = sorted([(max(lo, w["a"]), min(hi, w["b"]), w) for w in wins], key=lambda t: t[0])
+            cur = lo
+
+            def seg(a, bb_, ya, yb):
+                if bb_ - a < 1e-3 or yb - ya < 1e-3:
+                    return
+                rr = [a, r[1], bb_, r[3]] if ax == "x" else [r[0], a, r[2], bb_]
+                b.box(rr[0], ya, rr[1], rr[2], yb, rr[3], mats)
+
+            for a, bb_, w in cuts:
+                seg(cur, a, y0, y1)
+                seg(a, bb_, y0, y0 + w["sill"])
+                seg(a, bb_, y0 + w["head"], y1)
+                window_unit(b, g, w, a, bb_, y0 + w["sill"], y0 + w["head"], M)
+                cur = bb_
+            seg(cur, hi, y0, y1)
+        for w in f["low_walls"]:
+            base = 0 if k == "gf" else level[k]
+            h = L["gf"] + w["h"] if w["name"] == "Porch side wall" else w["h"]
+            b.box(w["r"][0], base, w["r"][1], w["r"][2], base + h, w["r"][3],
+                  [M.stone, M.stone, M.coping, M.stone, M.stone, M.stone])
+        for o in f["openings"]:
+            head = y0 + (plan["passage_head"] if o["kind"] == "passage" else plan["door_head"])
+            c1, c2 = o["band"]
+            rr = [o["a"], c1, o["b"], c2] if o["axis"] == "x" else [c1, o["a"], c2, o["b"]]
+            b.box(rr[0], head, rr[1], rr[2], y1, rr[3], wall_mats(k, rr))
+            if o["kind"] in ("door", "main"):
+                door_unit(b, o, y0, head, M, o["kind"] == "main")
+            if o["kind"] in ("glass", "glass_side"):
+                sliding_door(b, g, o, y0, head, M)
+        for gw in f["glass"]:
+            glass_wall(b, g, gw, y0, top[k], M, plan["door_head"])
+
+    # teak fins in front of the two-storey living glass
+    for i in range(9):
+        x = 27.6 + i * (12.8 / 8)
+        B["ff"].box(x - 0.13, L["gf"] + 0.2, 36.55, x + 0.13, L["roof"] + 0.5, 37.55, M.teakClad)
+
+    # plinth + ground-floor room floors
+    for ring in plan["slabs"]["gf"]:
+        B["gf"].slab(ring["outer"], ring["holes"], 0, L["gf"] - 0.02, (M.concrete, M.concrete, M.plinth))
+    for r in fl["gf"]["rooms"]:
+        y = GF_ROOM_LEVEL.get(r["name"], L["gf"])
+        mat = getattr(M, FINISH.get(r["finish"], "concrete"))
+        if r["name"] == "Swimming pool":
+            continue
+        base = 0 if (r["name"] in OUTDOOR or y < L["gf"]) else L["gf"] - 0.02
+        B["gf"].slab(r["poly"], r["holes"], base, y, (mat, mat, M.plinth if y > 0.3 else mat))
+    # first-floor slab with the voids, finishes; roof slab + parapet
+    for ring in plan["slabs"]["ff"]:
+        B["ff"].slab(ring["outer"], ring["holes"], L["ff"] - plan["slab"], L["ff"] - 0.02, (M.concrete, M.ceiling, M.paint))
+    for r in fl["ff"]["rooms"]:
+        mat = getattr(M, FINISH.get(r["finish"], "marble"))
+        B["ff"].slab(r["poly"], r["holes"], L["ff"] - 0.02, L["ff"], (mat, M.ceiling, M.paint))
+    for ring in plan["slabs"]["roof"]:
+        B["roof"].slab(ring["outer"], ring["holes"], L["roof"] - plan["slab"], L["roof"], (M.roofTile, M.ceiling, M.paint))
+        parapet(B["roof"], ring["outer"], L["roof"], L["roof"] + plan["parapet"], M)
+
+    stair(B["gf"], plan, L["gf"], M)
+    stair(B["ff"], plan, L["ff"], M)
+    stair_room(B["roof"], plan, M)
+    for r in fl["ff"]["railings"]:
+        railing(B["ff"], G["ff"], r, level["ff"], M)
+
+    objs = [m.finish() for m in list(B.values()) + list(G.values())]
+    for o in objs:
+        if o and o.name.startswith("glass"):
+            o.visible_shadow = True
+    return objs
+
+
+def window_unit(b, g, w, a, bb_, ys, yh, M):
+    c1, c2 = w["band"]
+    mid, t, fw = (c1 + c2) / 2, 0.12, 0.17
+
+    def rect(u1, y1, u2, y2, d1, d2, mat, into=b):
+        if w["axis"] == "x":
+            into.box(u1, y1, d1, u2, y2, d2, mat)
+        else:
+            into.box(d1, y1, u1, d2, y2, u2, mat)
+
+    rect(a, ys, bb_, ys + fw, mid - t, mid + t, M.frame)
+    rect(a, yh - fw, bb_, yh, mid - t, mid + t, M.frame)
+    rect(a, ys, a + fw, yh, mid - t, mid + t, M.frame)
+    rect(bb_ - fw, ys, bb_, yh, mid - t, mid + t, M.frame)
+    n = max(1, round((bb_ - a) / 3))
+    for i in range(1, n):
+        u = a + (bb_ - a) * i / n
+        rect(u - fw / 2, ys, u + fw / 2, yh, mid - t, mid + t, M.frame)
+    rect(a + fw, ys + fw, bb_ - fw, yh - fw, mid - 0.02, mid + 0.02, M.glass, into=g)
+    if ys > 0.5 + 1.5 or w["sill"] > 0.1:
+        rect(a - 0.1, ys - 0.08, bb_ + 0.1, ys, c1 - 0.12, c2 + 0.12, M.granite)
+
+
+def door_unit(b, o, y0, head, M, main):
+    c1, c2 = o["band"]
+    mid, w = (c1 + c2) / 2, o["b"] - o["a"]
+    frame, lt = 0.25, 0.13
+
+    def rect(u1, y1, u2, y2, d1, d2, mat, xf=None):
+        if o["axis"] == "x":
+            b.box(u1, y1, d1, u2, y2, d2, mat, xf)
+        else:
+            b.box(d1, y1, u1, d2, y2, u2, mat, xf)
+
+    rect(o["a"], y0, o["a"] + frame, head, c1 - 0.02, c2 + 0.02, M.teak)
+    rect(o["b"] - frame, y0, o["b"], head, c1 - 0.02, c2 + 0.02, M.teak)
+    rect(o["a"], head - frame, o["b"], head, c1 - 0.02, c2 + 0.02, M.teak)
+    leaves = 2 if main else 1
+    lw = (w - 2 * frame) / leaves
+    for i in range(leaves):
+        hinge = o["a"] + frame if i == 0 else o["b"] - frame
+        d = 1 if i == 0 else -1
+        ang = (0.25 if main else 0.6) * d * (-1 if o["axis"] == "x" else 1)
+        hx, hz = (hinge, mid) if o["axis"] == "x" else (mid, hinge)
+        ca, sa = math.cos(ang), math.sin(ang)
+
+        def xf(p, hx=hx, hz=hz, ca=ca, sa=sa):
+            # three.js rotation.y: x' = x cos + z sin, z' = -x sin + z cos (local coords around the hinge)
+            x, y, z = p
+            return (hx + x * ca + z * sa, y, hz - x * sa + z * ca)
+
+        hh = head - frame - y0
+        if o["axis"] == "x":
+            x1, x2 = sorted((0, lw * d))
+            b.box(x1, y0, -lt / 2, x2, y0 + hh, lt / 2, M.teak, xf)
+        else:
+            z1, z2 = sorted((0, lw * d))
+            b.box(-lt / 2, y0, z1, lt / 2, y0 + hh, z2, M.teak, xf)
+
+
+def sliding_door(b, g, o, y0, head, M):
+    c1, c2 = o["band"]
+    mid, w = (c1 + c2) / 2, o["b"] - o["a"]
+
+    def rect(u1, y1, u2, y2, d1, d2, mat, into=b):
+        if o["axis"] == "x":
+            into.box(u1, y1, d1, u2, y2, d2, mat)
+        else:
+            into.box(d1, y1, u1, d2, y2, u2, mat)
+
+    fw = 0.15
+    for u1, u2, off in ((o["a"], o["a"] + w * 0.55, -0.07), (o["a"] + w * 0.45, o["b"], 0.07)):
+        rect(u1, y0, u2, y0 + fw, mid + off - 0.05, mid + off + 0.05, M.frame)
+        rect(u1, head - fw, u2, head, mid + off - 0.05, mid + off + 0.05, M.frame)
+        rect(u1, y0, u1 + fw, head, mid + off - 0.05, mid + off + 0.05, M.frame)
+        rect(u2 - fw, y0, u2, head, mid + off - 0.05, mid + off + 0.05, M.frame)
+        rect(u1 + fw, y0 + fw, u2 - fw, head - fw, mid + off - 0.015, mid + off + 0.015, M.glass, into=g)
+
+
+def glass_wall(b, g, gw, y0, y1, M, door_head):
+    x1, z1, x2, z2 = gw["line"]
+    along_x = abs(z1 - z2) < 1e-6
+    a, bb_ = (min(x1, x2), max(x1, x2)) if along_x else (min(z1, z2), max(z1, z2))
+    c = z1 if along_x else x1
+
+    def rect(u1, ya, u2, yb, d1, d2, mat, into=b):
+        if along_x:
+            into.box(u1, ya, d1, u2, yb, d2, mat)
+        else:
+            into.box(d1, ya, u1, d2, yb, u2, mat)
+
+    head = y0 + door_head if gw["kind"] == "slider" else y1
+    if gw["kind"] == "slider":
+        rect(a, head, bb_, y1, c - 0.19, c + 0.19, M.paint)
+    n = max(2, round((bb_ - a) / 3.5))
+    for i in range(n + 1):
+        u = a + (bb_ - a) * i / n
+        rect(u - 0.08, y0, u + 0.08, head, c - 0.1, c + 0.1, M.frame)
+    rect(a, y0, bb_, y0 + 0.15, c - 0.1, c + 0.1, M.frame)
+    rect(a, head - 0.15, bb_, head, c - 0.1, c + 0.1, M.frame)
+    rect(a, y0 + 0.15, bb_, head - 0.15, c - 0.02, c + 0.02, M.glass, into=g)
+
+
+def railing(b, g, r, y0, M):
+    x1, z1, x2, z2 = r
+    along_x = abs(z1 - z2) < 1e-6
+    a, bb_ = (min(x1, x2), max(x1, x2)) if along_x else (min(z1, z2), max(z1, z2))
+    c = z1 if along_x else x1
+
+    def rect(u1, ya, u2, yb, d1, d2, mat, into=b):
+        if along_x:
+            into.box(u1, ya, d1, u2, yb, d2, mat)
+        else:
+            into.box(d1, ya, u1, d2, yb, u2, mat)
+
+    h = 3.5
+    rect(a, y0 + h - 0.12, bb_, y0 + h, c - 0.09, c + 0.09, M.steel)
+    n = max(1, round((bb_ - a) / 4))
+    for i in range(n + 1):
+        u = a + (bb_ - a) * i / n
+        rect(u - 0.06, y0, u + 0.06, y0 + h, c - 0.06, c + 0.06, M.steel)
+    rect(a, y0 + 0.15, bb_, y0 + h - 0.12, c - 0.02, c + 0.02, M.glass, into=g)
+
+
+def parapet(b, ring, y0, y1, M):
+    t = 0.375
+    ring = clean_ring(ring)
+    area = sum(ring[i][0] * ring[(i + 1) % len(ring)][1] - ring[(i + 1) % len(ring)][0] * ring[i][1]
+               for i in range(len(ring)))
+    for i in range(len(ring)):
+        p, q = ring[i], ring[(i + 1) % len(ring)]
+        dx, dz = q[0] - p[0], q[1] - p[1]
+        ln = math.hypot(dx, dz)
+        if ln < 0.3:
+            continue
+        nx, nz = -dz / ln, dx / ln
+        if area < 0:
+            nx, nz = -nx, -nz
+        xs = [p[0], q[0], p[0] + nx * t, q[0] + nx * t]
+        zs = [p[1], q[1], p[1] + nz * t, q[1] + nz * t]
+        b.box(min(xs), y0, min(zs), max(xs), y1, max(zs), M.paint)
+        cx = [p[0] - nx * 0.08, q[0] - nx * 0.08, p[0] + nx * (t + 0.08), q[0] + nx * (t + 0.08)]
+        cz = [p[1] - nz * 0.08, q[1] - nz * 0.08, p[1] + nz * (t + 0.08), q[1] + nz * (t + 0.08)]
+        b.box(min(cx), y1, min(cz), max(cx), y1 + 0.15, max(cz), M.coping)
+
+
+def stair_heights(plan):
+    s = plan["stair"]
+    n = s["risers"][0] + s["risers"][1]
+    return plan["floor_to_floor"] / n, n
+
+
+def stair(b, plan, y0, M):
+    s = plan["stair"]
+    riser, _ = stair_heights(plan)
+    n1, n2 = s["risers"]
+    t = s["tread"]
+    side = [M.paint, M.paint, M.granite, M.ceiling, M.granite, M.paint]
+    for k in range(n1 - 1):
+        zf = s["first_nosing_z"] - k * t
+        zb = s["landing"][3] if k == n1 - 2 else zf - t
+        b.box(s["x_up"][0], y0, zb, s["x_up"][1], y0 + (k + 1) * riser, zf, side)
+    yl = y0 + n1 * riser
+    b.box(s["landing"][0], yl - 0.5, s["landing"][1], s["landing"][2], yl, s["landing"][3],
+          [M.paint, M.paint, M.granite, M.ceiling, M.paint, M.paint])
+    for k in range(n2 - 1):
+        zb = s["landing"][3] + k * t + (s["down_last_nosing_z"] - s["landing"][3] - (n2 - 2) * t)
+        zf = zb + t
+        zs = s["landing"][3] if k == 0 else zb
+        b.box(s["x_down"][0], yl + k * riser, zs, s["x_down"][1], yl + (k + 1) * riser, zf, side)
+    for x in (s["well"][0], s["well"][1]):
+        up = x == s["well"][0]
+        za, zb = (s["first_nosing_z"], s["landing"][3]) if up else (s["landing"][3], s["down_last_nosing_z"] + t)
+        ya, yb = (y0 + riser, yl) if up else (yl, y0 + plan["floor_to_floor"])
+        posts = 6
+        for i in range(posts + 1):
+            f = i / posts
+            z, y = za + (zb - za) * f, ya + (yb - ya) * f
+            b.box(x - 0.035, y, z - 0.035, x + 0.035, y + 3, z + 0.035, M.steel)
+        # the handrail as short boxes along the slope
+        steps = 12
+        for i in range(steps):
+            f0, f1 = i / steps, (i + 1) / steps
+            zz0, zz1 = za + (zb - za) * f0, za + (zb - za) * f1
+            yy = ya + (yb - ya) * (f0 + f1) / 2 + 3
+            b.box(x - 0.05, yy - 0.05, min(zz0, zz1), x + 0.05, yy + 0.05, max(zz0, zz1), M.steel)
+
+
+def stair_room(b, plan, M):
+    x1, z1, x2, z2 = plan["stair_room"]
+    y0 = plan["levels"]["roof"]
+    y1 = y0 + 9
+    t = 0.375
+    S = [M.stone, M.stone, M.coping, M.ceiling, M.stone, M.stone]
+    b.box(x1, y0, z1, x1 + t, y1, z2, S)
+    b.box(x2 - t, y0, z1, x2, y1, z2, S)
+    b.box(x1, y0, z1, x2, y1, z1 + t, S)
+    b.box(x1, y0, z2 - t, 29.5, y1, z2, S)
+    b.box(33.0, y0, z2 - t, x2, y1, z2, S)
+    b.box(29.5, y0 + 8, z2 - t, 33.0, y1, z2, S)
+    b.box(x1 - 0.3, y1, z1 - 0.3, x2 + 0.3, y1 + 0.6, z2 + 0.3, [M.paint, M.paint, M.concrete, M.ceiling, M.paint, M.paint])
+    b.box(25.5, y0 - plan["slab"], 16.42, 34.0, y0, z2 - t, [M.paint, M.paint, M.granite, M.ceiling, M.paint, M.paint])
+
+
+# ====================================================================================================== fixtures
+def build_fixtures(plan, M, C, A):
+    L = plan["levels"]
+    b = MB("fixtures", C)
+    for k in ("gf", "ff"):
+        y0 = L[k]
+        for f in plan["floors"][k]["fixtures"]:
+            kind = f["kind"]
+            if kind == "closet":
+                x1, z1, x2, z2 = f["r"]
+                b.box(x1, y0, z1, x2, y0 + 8, z2, M.teak)
+                n = max(2, round((z2 - z1) / 1.7))
+                for i in range(1, n):
+                    z = z1 + (z2 - z1) * i / n
+                    b.box(x1 - 0.01, y0 + 0.3, z - 0.02, x2 + 0.01, y0 + 7.7, z + 0.02, M.black)
+            elif kind == "seats":
+                for t in f["tiers"]:
+                    for p in t["parts"]:
+                        b.box(p[0], y0, p[1], p[2], y0 + t["h"], p[3],
+                              [M.woodWarm, M.woodWarm, M.woodWarm, M.ceiling, M.woodWarm, M.woodWarm])
+            elif kind == "pool":
+                pool(b, f["r"], M, C)
+            elif kind == "steps":
+                x1, z1, x2, z2 = f["r"]
+                n = f["n"]
+                d, h = (z2 - z1) / n, L["gf"] / (n + 1)
+                for i in range(n):
+                    b.box(x1, 0, z1 + i * d, x2, L["gf"] - (i + 1) * h, z2, M.granite)
+            elif kind == "court":
+                x1, z1, x2, z2 = f["r"]
+                for i in range(4):
+                    b.box(x1 + 1.2 + i * 2.2, 1.0, z1 + 2.0, x1 + 2.6 + i * 2.2, 1.12, z1 + 3.2, M.granite)
+                A.place("pachira_aquatica_01", V(x2 - 1.8, 1.0, z2 - 1.8), 0.4, c=C, height=7 * FT, variant="leaves_d")
+            elif kind == "garden":
+                x1, z1, x2, z2 = f["r"]
+                b.box(x1 + 0.2, y0, z1 + 0.2, x2 - 0.2, y0 + 0.6, z2 - 0.2,
+                      [M.stone, M.stone, M.soil, M.stone, M.stone, M.stone])
+                yy = y0 + 0.6
+                A.place("pachira_aquatica_01", V(x1 + 2.0, yy, z1 + 2.6), 0.3, c=C, height=8.5 * FT, variant="leaves_d")
+                A.place("pachira_aquatica_01", V(x1 + 6.0, yy, z1 + 1.6), 1.9, c=C, height=6.0 * FT, variant="leaves_c")
+                for i, (fx, fz) in enumerate(((0.2, 0.75), (0.5, 0.45), (0.8, 0.7), (0.65, 0.2), (0.35, 0.2))):
+                    A.place("fern_02", V(x1 + (x2 - x1) * fx, yy, z1 + (z2 - z1) * fz), i * 1.3, c=C, scale=1.3,
+                            variant="bc"[i % 2])
+                A.place("calathea_orbifolia_01", V(x1 + 4.2, yy, z1 + 3.8), 0.5, c=C, scale=1.6)
+            elif kind == "planter":
+                x1, z1, x2, z2 = f["r"]
+                S = [M.teakClad, M.teakClad, M.soil, M.ceiling, M.teakClad, M.teakClad]
+                b.box(x1, y0 - 0.5, z1, x2, y0 + 2.0, z2, S)
+                planter_flowers(A, C, x1, z1, x2, z2, y0 + 2.0)
+    return b.finish()
+
+
+def planter_flowers(A, C, x1, z1, x2, z2, y):
+    import random
+    rnd = random.Random(7)
+    x = x1 + 0.5
+    while x < x2 - 0.4:
+        for zz in (z1 + 0.9, (z1 + z2) / 2 + 0.2, z2 - 0.8):
+            name = rnd.choice(["periwinkle_plant", "periwinkle_plant", "shrub_sorrel_01"])
+            var = rnd.choice(["01_LOD0", "02_LOD0", "03_LOD0"]) if name == "periwinkle_plant" else "_d"
+            A.place(name, V(x + rnd.uniform(-0.3, 0.3), y, zz + rnd.uniform(-0.25, 0.25)), rnd.uniform(0, 6.28),
+                    c=C, scale=rnd.uniform(1.6, 2.2) if name == "periwinkle_plant" else 5.0, variant=var)
+        x += rnd.uniform(0.9, 1.3)
+    # a trailing green edge
+    x = x1 + 0.6
+    while x < x2 - 0.5:
+        A.place("shrub_04", V(x, y, z2 - 0.25), rnd.uniform(-0.4, 0.4) + R, c=C, scale=1.8)
+        x += 1.6
+
+
+def pool(b, r, M, C):
+    x1, z1, x2, z2 = r
+    top, water, bottom, t = 1.5, 1.2, -3.5, 0.4
+    b.box(x1, bottom, z1, x2, bottom + 0.3, z2, M.poolTile)
+    b.box(x1, bottom, z1, x1 + t, top, z2, M.poolTile)
+    b.box(x2 - t, bottom, z1, x2, top, z2, M.poolTile)
+    b.box(x1, bottom, z1, x2, top, z1 + t, M.poolTile)
+    b.box(x1, bottom, z2 - t, x2, top, z2, M.poolTile)
+    for bx in ((x1 - 0.2, z1, x2 + 0.2, z1 + t + 0.4), (x1 - 0.2, z2 - t - 0.4, x2 + 0.2, z2 + 0.2),
+               (x1 - 0.2, z1, x1 + t + 0.4, z2), (x2 - t - 0.4, z1, x2 + 0.2, z2)):
+        b.box(bx[0], top, bx[1], bx[2], top + 0.12, bx[3], M.granite)
+    wb = MB("pool water", C)
+    wb.box(x1 + t, bottom + 0.3, z1 + t, x2 - t, water, z2 - t, [None, None, M.water, None, None, None])
+    wb.finish()
+    b.box(x1, 0, z2, x2 + 3.0, top - 0.02, z2 + 1.0, [M.plinth, M.plinth, M.deck, M.plinth, M.plinth, M.plinth])
+
+
+# ====================================================================================================== surroundings
+def build_env(M, C, A, gate_open=True):
+    b = MB("surroundings", C)
+    for x1, z1, x2, z2 in ((-80, -60, 150, 2.75), (-80, 2.75, 52, 40), (60.5, 2.75, 150, 40), (52, 19.07, 60.5, 40)):
+        b.box(x1, -0.3, z1, x2, -0.02, z2, M.lawn)
+    b.box(-80, -0.3, 82, 150, -0.02, 160, M.lawn)
+    b.box(-80, -0.25, 40, 150, 0.0, 75, M.asphalt)
+    # footpath on both sides of the road
+    b.box(-80, 0.0, 41.2, 150, 0.4, 46.0, M.stoneOut)
+    b.box(-80, -0.25, 40, 150, 0.45, 41.2, M.concrete)
+    b.box(-80, 0.0, 75, 150, 0.4, 82, M.stoneOut)
+    for x in range(-76, 150, 12):
+        b.box(x, 0.0, 57.3, x + 6, 0.02, 57.7, M.paint)
+    W = [M.stone, M.stone, M.coping, M.stone, M.stone, M.stone]
+    P = [M.paint, M.paint, M.coping, M.paint, M.paint, M.paint]
+    b.box(0, 0, -0.5, 64, 5, 0, P)
+    b.box(-0.5, 0, -0.5, 0, 5, 40.5, P)
+    b.box(0, 0, 40, 44.0, 3.5, 40.5, W)
+    b.box(48.5, 0, 40, 52.0, 3.5, 40.5, W)
+    b.box(63.5, 0, 40, 64.0, 3.5, 40.5, W)
+    for x in (43.4, 48.5, 51.5, 63.2):
+        b.box(x, 0, 39.9, x + 0.8, 4.6, 40.6, W)
+    # car gate: two teak-slat leaves on black frames, swung open into the parking
+    leaves = [(52.3, 57.75, 1), (63.2, 57.75, -1)]
+    for hinge, end, d in leaves:
+        ang = (1.35 if gate_open else 0.0) * d
+        ca, sa = math.cos(ang), math.sin(ang)
+
+        def xf(p, hinge=hinge, ca=ca, sa=sa):
+            x, y, z = p
+            lx, lz = x - hinge, z - 40.25
+            return (hinge + lx * ca - lz * sa, y, 40.25 + lx * sa + lz * ca)
+
+        lo, hi = sorted((hinge, end))
+        xx = lo + 0.15
+        while xx < hi - 0.2:
+            b.box(xx, 0.3, 40.15, xx + 0.3, 4.2, 40.35, M.teak, xf)
+            xx += 0.55
+        b.box(lo, 0.2, 40.1, hi, 0.45, 40.4, M.frame, xf)
+        b.box(lo, 4.1, 40.1, hi, 4.35, 40.4, M.frame, xf)
+    xx = 44.4
+    while xx < 48.4:
+        b.box(xx, 0.3, 40.15, xx + 0.28, 4.0, 40.35, M.teak)
+        xx += 0.5
+    return b.finish()
+
+
+# ====================================================================================================== styling
+def pbox(name, x1, y1, z1, x2, y2, z2, mat, C, **kw):
+    """a bevelled box given in plan feet (x north, y up, z east)"""
+    x1, x2 = sorted((x1, x2))
+    y1, y2 = sorted((y1, y2))
+    z1, z2 = sorted((z1, z2))
+    return rbox(name, ((z2 - z1) * FT, (x2 - x1) * FT, (y2 - y1) * FT), V((x1 + x2) / 2, (y1 + y2) / 2, (z1 + z2) / 2),
+                mat, C, **kw)
+
+
+def pcyl(name, x, y0, z, r_ft, h_ft, mat, C, **kw):
+    """a vertical cylinder standing on plan (x, y0, z), radius and height in feet"""
+    return cyl(name, r_ft * FT, h_ft * FT, V(x, y0 + h_ft / 2, z), mat, C, **kw)
+
+
+def style_living(plan, M, C, A, lights):
+    """The double-height living room, redesigned: fluted teak wall, warm grey marble TV wall, limestone floor,
+    coves and spots, a globe pendant cluster, sheers and drapes, an L-sofa with cushions and a throw, rug,
+    coffee tables with books and flowers, plants, art, a floor lamp."""
+    y = plan["levels"]["gf"]           # 1.5 ft
+    ff = plan["levels"]["ff"]          # 12.5
+    roofc = plan["levels"]["roof"] - plan["slab"]   # 23.0 (roof slab underside)
+    ffc = ff - plan["slab"]            # 12.0 (first-floor slab underside)
+
+    # ---- fluted teak wall, full height, on the south wall of the living room (x = 25.5), z 24.45 .. 35.7
+    slats = MB("fluted teak wall", C)
+    back = MB("fluted backing", C)
+    back.box(25.5, y, 24.45, 25.55, roofc, 35.7, M.black)
+    z = 24.5
+    while z + 0.148 < 35.7:
+        slats.box(25.55, y, z, 25.62, roofc, z + 0.148, M.teakClad)
+        z += 0.148 + 0.05
+    so = slats.finish()
+    md = so.modifiers.new("bevel", "BEVEL")
+    md.width = 0.004
+    md.segments = 2
+    md.limit_method = "ANGLE"
+    back.finish()
+
+    # ---- warm grey marble TV panel (proud of the slats), floating teak console with a glow under it, TV
+    zc = 30.1
+    po = pbox("marble tv wall", 25.62, y, zc - 4.6, 25.8, y + 10.2, zc + 4.6, M.marbleWarm, C, bevel=0.004, segs=2,
+              smooth=False)
+    pbox("tv console", 25.8, y + 1.25, zc - 3.8, 27.25, y + 2.4, zc + 3.8, M.teak, C, bevel=0.006, segs=2, smooth=False)
+    emissive_strip("console glow", V(26.6, y + 1.23, zc - 3.6), V(26.6, y + 1.23, zc + 3.6), 0.03, M.led, C,
+                   normal=(0, 0, -1))
+    tv_w, tv_h = 57 * 0.0254 / FT, 32 * 0.0254 / FT          # a 65" screen, in feet
+    pbox("tv", 25.8, y + 4.9 - tv_h / 2, zc - tv_w / 2, 25.9, y + 4.9 + tv_h / 2, zc + tv_w / 2, M.screen, C, bevel=0.003,
+         segs=1, smooth=False)
+    # decor on the console: vases, books, a bonsai
+    top = y + 2.4
+    A.place("ceramic_vase_01", V(26.55, top, zc + 3.1), 0, c=C, scale=1.0)
+    A.place("ceramic_vase_04", V(26.45, top, zc + 2.5), 0.6, c=C, scale=0.8)
+    books(C, M, V(26.5, top, zc - 2.9), 0.1, n=3)
+    A.place("potted_plant_01", V(26.5, top, zc - 2.0), 0.3, c=C, scale=0.5)
+
+    # ---- the band between the two storeys of glass, clad in teak inside
+    band = MB("glass band teak", C)
+    band.box(27.5, y + 8.0, 35.62, 40.5, ff, 35.75, M.teakClad)
+    band.finish()
+
+    # ---- false ceilings with cove LEDs (2700 K) and recessed spots
+    fc = MB("false ceilings", C)
+    drop = 0.7
+    zone = (25.5, 19.125, 42.5, 24.375)          # low zone under the first-floor corridor
+    wk = (31.5, 24.375, 36.75, 35.62)            # the walkway's underside
+    inset = 0.35
+    fy0, fy1 = ffc - drop, ffc - drop + 0.25
+    fc.box(zone[0] + inset, fy0, zone[1] + inset, zone[2] - inset, fy1, zone[3] - inset, M.ceiling)
+    fc.box(wk[0] + inset, fy0, wk[1] + 0.02, wk[2] - inset, fy1, wk[3], M.ceiling)
+    fc.finish()
+    yl = fy1 + 0.01
+    for (xa, za, xb, zb) in ((zone[0] + inset + 0.06, zone[1] + inset + 0.06, zone[2] - inset - 0.06, zone[1] + inset + 0.06),
+                             (zone[0] + inset + 0.06, zone[3] - inset - 0.06, zone[2] - inset - 0.06, zone[3] - inset - 0.06),
+                             (zone[0] + inset + 0.06, zone[1] + inset + 0.06, zone[0] + inset + 0.06, zone[3] - inset - 0.06),
+                             (zone[2] - inset - 0.06, zone[1] + inset + 0.06, zone[2] - inset - 0.06, zone[3] - inset - 0.06),
+                             (wk[0] + inset + 0.06, wk[1] + 0.3, wk[0] + inset + 0.06, wk[3] - 0.1),
+                             (wk[2] - inset - 0.06, wk[1] + 0.3, wk[2] - inset - 0.06, wk[3] - 0.1)):
+        emissive_strip("cove", V(xa, yl, za), V(xb, yl, zb), 0.025, M.led, C, normal=(0, 0, 1))
+    # recessed downlights: trim ring, glowing lens, a 3000 K spot (about 700 lm, 50 deg)
+    spots = [(28.5, 21.75), (34.0, 21.75), (39.5, 21.75), (34.12, 27.2), (34.12, 30.6), (34.12, 34.0)]
+    lens = M.emit("spot lens", 3000, 60.0)
+    for i, (sx, sz) in enumerate(spots):
+        pcyl(f"spot trim {i}", sx, fy0 - 0.03, sz, 0.16, 0.03, M.black, C, verts=24)
+        pcyl(f"spot lens {i}", sx, fy0 - 0.035, sz, 0.1, 0.01, lens, C, verts=24)
+        lights.spot(f"spot {i}", V(sx, fy0 - 0.2, sz), (0, 0, -1), watts=25, kelvin=3000, angle=50, blend=0.6, radius=0.02)
+    # top of the double-height voids: linear grazers washing the teak wall and the art wall
+    lights.area("grazer teak", V(26.3, roofc - 0.25, 30.1), size=(10.8 * FT, 0.05), watts=40, kelvin=2700, aim=(0, -0.35, -1))
+
+    # ---- pendant cluster of opal globes in the north void, near the glass
+    canopy = (39.3, 32.2)
+    for i, (gx, gz, drop_ft, d) in enumerate(((38.6, 31.7, 8.5, 1.15), (39.9, 32.7, 10.0, 0.95), (39.0, 33.6, 7.4, 0.85),
+                                               (40.4, 31.4, 11.0, 0.75), (38.4, 34.2, 9.4, 1.0))):
+        yb = roofc - drop_ft
+        sphere(f"globe {i}", d * FT / 2, V(gx, yb, gz), M.opal, C)
+        cyl(f"cable {i}", 0.0025, (roofc - yb - d / 2) * FT, V(gx, (yb + d / 2 + roofc) / 2, gz), M.black, C, verts=8,
+            smooth=False)
+        pcyl(f"cap {i}", gx, yb + d / 2 - 0.05, gz, 0.12, 0.16, M.brass, C, verts=24)
+    pcyl("canopy", canopy[0], roofc - 0.12, canopy[1], 0.9, 0.12, M.brass, C)
+
+    # ---- curtains: sheers drawn over part of the glass, taupe drapes stacked at the ends
+    curtain(C, "sheer south", M.sheer, 27.6, 30.6, 35.42, y + 0.05, roofc - 0.15, amp=0.09, wave=0.45)
+    curtain(C, "sheer north", M.sheer, 37.6, 40.4, 35.42, y + 0.05, roofc - 0.15, amp=0.09, wave=0.45)
+    curtain(C, "drape south", M.drape, 25.75, 27.7, 35.2, y + 0.03, roofc - 0.15, amp=0.16, wave=0.6)
+    curtain(C, "drape north", M.drape, 40.3, 42.3, 35.2, y + 0.03, roofc - 0.15, amp=0.16, wave=0.6)
+    tr = MB("curtain tracks", C)
+    tr.box(25.6, roofc - 0.12, 35.1, 31.4, roofc, 35.55, M.black)
+    tr.box(36.85, roofc - 0.12, 35.1, 42.4, roofc, 35.55, M.black)
+    tr.finish()
+
+    # ---- rug, L-sofa, coffee tables
+    pbox("rug", 28.6, y, 24.6, 38.6, y + 0.06, 34.0, M.rug, C, bevel=0.006, segs=2, smooth=False)
+    sofa_l(C, M, y)
+    pcyl("coffee table stone", 33.3, y + 0.06, 28.4, 1.05, 1.2, M.travertine, C, bevel=0.01)
+    pcyl("coffee table teak", 31.5, y + 0.06, 29.6, 0.8, 0.95, M.teak, C, bevel=0.008)
+    books(C, M, V(33.1, y + 1.26, 27.9), 0.4, n=3)
+    A.place("ceramic_vase_02", V(33.6, y + 1.26, 28.8), 0, c=C, scale=0.9)
+    flowers(C, M, V(33.6, y + 1.26, 28.8) + Vector((0, 0, 0.29)))
+    A.place("ceramic_vase_04", V(31.5, y + 1.01, 29.6), 0.3, c=C, scale=0.7)
+
+    # ---- lounge chair by the teak wall near the glass, side table, floor lamp
+    A.place("mid_century_lounge_chair", V(28.8, y, 26.0), math.radians(135), c=C)
+    pcyl("side table", 27.3, y, 34.6, 0.7, 1.6, M.travertine, C, bevel=0.006)
+    A.place("ceramic_vase_01", V(27.3, y + 1.6, 34.6), 0.2, c=C, scale=0.8)
+    floor_lamp(C, M, lights, V(29.3, y, 32.8))
+
+    # ---- plants
+    pot(C, M, V(41.4, y, 34.5), 0.3, 0.55, M.potStone)
+    A.place("pachira_aquatica_01", V(41.4, y + 1.7, 34.5), 0.8, c=C, height=1.6, variant="leaves_d")
+    A.place("pachira_aquatica_01", V(41.4, y + 1.7, 34.5), 0.8, c=C, height=1.15, variant="bark_d")
+    pot(C, M, V(26.4, y, 23.4), 0.22, 0.45, M.ceramicT)
+    A.place("calathea_orbifolia_01", V(26.4, y + 1.42, 23.4), 0.2, c=C, scale=2.2, variant="_a")
+    A.place("potted_plant_02", V(41.9, y, 25.3), 0.0, c=C)
+
+    # ---- art: tall canvases in the double height, on the north wall beside the glass (x = 42.5, faces south)
+    for i, (za, zb, ya, yb) in enumerate(((32.0, 35.3, 13.6, 18.4),)):
+        pbox(f"art frame {i}", 42.36, ya, za, 42.5, yb, zb, M.black, C, bevel=0.003, segs=1, smooth=False)
+        art = pbox(f"art {i}", 42.33, ya + 0.12, za + 0.12, 42.36, yb - 0.12, zb - 0.12, M.canvasArt, C, bevel=0.0,
+                   smooth=False)
+        uv_fit(art)
+    lights.area("art light", V(41.6, 19.4, 33.65), size=(3.0 * FT, 0.05), watts=12, kelvin=2700, aim=(0, 0.6, -1))
+
+
+def uv_fit(ob):
+    """UVs 0..1 over the object's extent along Blender X (plan z) and Z (height): for the canvas"""
+    me = ob.data
+    co = [v.co for v in me.vertices]
+    xs = [c.x for c in co]
+    zs = [c.z for c in co]
+    uv = me.uv_layers[0].data
+    for p in me.polygons:
+        for li in p.loop_indices:
+            c = co[me.loops[li].vertex_index]
+            uv[li].uv = ((c.x - min(xs)) / (max(xs) - min(xs)), (c.z - min(zs)) / (max(zs) - min(zs)))
+
+
+def curtain(C, name, mat, xa, xb, zc, ya, yb, amp=0.1, wave=0.5):
+    """a pleated curtain across plan x from xa to xb, hanging at plan z = zc"""
+    n = max(8, int((xb - xa) / wave * 10))
+    bm = bmesh.new()
+    rows = []
+    for j, yy in enumerate((ya, ya + 0.25, yb - 0.3, yb)):
+        row = []
+        for i in range(n + 1):
+            x = xa + (xb - xa) * i / n
+            zz = zc + amp * math.sin(2 * math.pi * (x - xa) / wave) * (1.15 if j == 0 else 1.0)
+            row.append(bm.verts.new(V(x, yy, zz)))
+        rows.append(row)
+    for j in range(len(rows) - 1):
+        for i in range(n):
+            bm.faces.new((rows[j][i], rows[j][i + 1], rows[j + 1][i + 1], rows[j + 1][i]))
+    ob = mesh_obj(name, bm, [mat], C, smooth=True)
+    box_uv(ob.data)
+    return ob
+
+
+def soft(name, x1, y1, z1, x2, y2, z2, mat, C, r=0.06):
+    """an upholstered block (plan feet): bevelled, then subdivided once for soft, slightly rounded faces"""
+    return pbox(name, x1, y1, z1, x2, y2, z2, mat, C, bevel=r, segs=2, sub=2)
+
+
+def sofa_l(C, M, y):
+    """L-sofa: the long run faces the TV wall (south), its back on the north side; the return runs along the glass
+    end and faces back into the room. Plan feet."""
+    s = M.sofa
+    xb, xf = 40.2, 37.0          # long run: back edge (north), front edge
+    z0, z1 = 25.6, 34.6          # long run: open end, glass end (back of the return)
+    zr = 31.4                    # return: front edge
+    xr = 30.4                    # return: open end
+    base_top = y + 0.95
+    # recessed dark plinths
+    pbox("sofa plinth", xf + 0.15, y, z0 + 0.15, xb - 0.15, y + 0.4, z1 - 0.15, M.black, C, bevel=0.004, segs=1, smooth=False)
+    pbox("sofa plinth r", xr + 0.15, y, zr + 0.15, xf + 0.2, y + 0.4, z1 - 0.15, M.black, C, bevel=0.004, segs=1, smooth=False)
+    # upholstered bases
+    soft("sofa base", xf, y + 0.35, z0, xb, base_top, z1, s, C, r=0.05)
+    soft("sofa base r", xr, y + 0.35, zr, xf + 0.1, base_top, z1, s, C, r=0.05)
+    # seat cushions
+    soft("seat 1", xf + 0.05, base_top - 0.05, z0 + 0.6, xb - 0.8, base_top + 0.45, z0 + 3.45, s, C)
+    soft("seat 2", xf + 0.05, base_top - 0.05, z0 + 3.5, xb - 0.8, base_top + 0.45, z0 + 6.35, s, C)
+    soft("seat corner", xf + 0.05, base_top - 0.05, z0 + 6.4, xb - 0.8, base_top + 0.45, z1 - 0.8, s, C)
+    soft("seat r1", xr + 0.6, base_top - 0.05, zr + 0.05, xr + 3.4, base_top + 0.45, z1 - 0.8, s, C)
+    soft("seat r2", xr + 3.45, base_top - 0.05, zr + 0.05, xf + 0.02, base_top + 0.45, z1 - 0.8, s, C)
+    # backs
+    soft("back long", xb - 0.8, base_top - 0.05, z0 + 0.6, xb, base_top + 1.35, z1, s, C, r=0.1)
+    soft("back return", xr + 0.6, base_top - 0.05, z1 - 0.8, xb - 0.8, base_top + 1.35, z1, s, C, r=0.1)
+    # arms at the two open ends
+    soft("arm long", xf, base_top - 0.05, z0, xb, base_top + 0.95, z0 + 0.6, s, C, r=0.1)
+    soft("arm return", xr, base_top - 0.05, zr, xr + 0.6, base_top + 0.95, z1, s, C, r=0.1)
+    # cushions leaning on the backs: long run faces south (-x), return faces west (-z)
+    ct = base_top + 0.45 + 0.75
+    lean = math.radians(72)
+    for i, (px, pz, mat, rz) in enumerate(((xb - 1.05, z0 + 1.45, M.velvetOchre, 0.12), (xb - 1.05, z0 + 2.9, M.teddy, -0.08),
+                                           (xb - 1.05, z1 - 1.55, M.velvetOlive, 0.2))):
+        pillow(f"cushion {i}", 1.6 * FT, 1.6 * FT, 0.16, V(px, ct, pz), (lean, 0, rz), mat, C)
+    for i, (px, pz, mat, rz) in enumerate(((xr + 1.6, z1 - 1.05, M.teddy, -R + 0.1), (xr + 3.1, z1 - 1.05, M.velvetOchre, -R - 0.15))):
+        pillow(f"cushion r{i}", 1.6 * FT, 1.6 * FT, 0.16, V(px, ct, pz), (lean, 0, rz), mat, C)
+    # a knitted throw over the long run's open arm
+    throw(C, M, (xf + xb) / 2 - 0.4, base_top + 0.95, z0 + 0.3, 2.2)
+
+
+def throw(C, M, xc, ytop, zc, width_ft):
+    """a knit throw folded over the sofa arm: an arch across the arm (plan z), running along plan x"""
+    bm = bmesh.new()
+    segs = 18
+    rows = []
+    for xs in (-width_ft / 2, width_ft / 2):
+        row = []
+        for i in range(segs + 1):
+            a = math.pi * i / segs
+            zz = zc + math.cos(a) * 0.55          # 0.55 ft each side of the arm's centre line
+            yy = ytop + 0.04 - (1 - math.sin(a)) * 0.9   # down the sides
+            row.append(bm.verts.new(V(xc + xs, yy, zz)))
+        rows.append(row)
+    for i in range(segs):
+        bm.faces.new((rows[0][i], rows[0][i + 1], rows[1][i + 1], rows[1][i]))
+    ob = mesh_obj("throw", bm, [M.knit], C, smooth=True)
+    box_uv(ob.data)
+    sol = ob.modifiers.new("thick", "SOLIDIFY")
+    sol.thickness = 0.018
+    sub = ob.modifiers.new("soft", "SUBSURF")
+    sub.levels = sub.render_levels = 2
+    return ob
+
+
+def books(C, M, loc, rot, n=3):
+    cols = [(0.55, 0.5, 0.42), (0.12, 0.12, 0.12), (0.45, 0.22, 0.1), (0.7, 0.68, 0.62)]
+    z = 0.0
+    for i in range(n):
+        w, d, t = 0.30 - i * 0.03, 0.23 - i * 0.02, 0.025 + 0.008 * (i % 2)
+        m = M.principled(f"book {i}", cols[i % 4], 0.6)[0]
+        rbox(f"book {i}", (w, d, t), Vector(loc) + Vector((0, 0, z + t / 2)), m, C, bevel=0.002, segs=1,
+             rot=(0, 0, rot + i * 0.12))
+        z += t
+
+
+def flowers(C, M, top):
+    """a loose bunch of white blooms on curved stems coming out of a vase mouth at `top`"""
+    import random
+    rnd = random.Random(11)
+    top = Vector(top)
+    for i in range(9):
+        a = rnd.uniform(0, 6.28)
+        lean = rnd.uniform(0.15, 0.55)
+        h = rnd.uniform(0.22, 0.38)
+        end = top + Vector((math.cos(a) * lean * h, math.sin(a) * lean * h, h))
+        d = end - top
+        st = cyl(f"stem {i}", 0.0025, d.length, (top + end) / 2, M.stem, C, verts=6, smooth=False)
+        st.rotation_euler = d.to_track_quat("Z", "Y").to_euler()
+        for j in range(6):
+            o = Vector((rnd.uniform(-0.03, 0.03), rnd.uniform(-0.03, 0.03), rnd.uniform(-0.01, 0.025)))
+            sphere(f"bloom {i}.{j}", rnd.uniform(0.012, 0.02), end + o, M.flowerW, C, seg=10)
+    for i in range(6):
+        a = i * 1.05
+        leaf = sphere(f"leaf {i}", 0.06, top + Vector((math.cos(a) * 0.06, math.sin(a) * 0.06, 0.03)), M.leaf, C,
+                      scale=(1.0, 0.35, 0.08), seg=12)
+        leaf.rotation_euler = (0.0, -0.5, a)
+
+
+def pot(C, M, loc, r, h, mat):
+    """a tapered planter standing on loc (Blender metres), radius r at the top, height h; soil inside"""
+    loc = Vector(loc)
+    p = cyl("planter", r, h, loc + Vector((0, 0, h / 2)), mat, C, r2=r * 0.78, bevel=0.008)
+    p.rotation_euler = (math.pi, 0, 0)
+    cyl("soil", r * 0.95, 0.01, loc + Vector((0, 0, h - 0.03)), M.soil, C, verts=32)
+
+
+def floor_lamp(C, M, lights, base):
+    """a tripod floor lamp: teak legs, linen drum shade, warm bulb"""
+    base = Vector(base)
+    top = base + Vector((0, 0, 1.35))
+    for i in range(3):
+        a = i * 2.094 + 0.3
+        foot = base + Vector((math.cos(a) * 0.28, math.sin(a) * 0.28, 0))
+        d = top - foot
+        leg = cyl(f"lamp leg {i}", 0.012, d.length, (foot + top) / 2, M.teak, C, verts=12, smooth=False)
+        leg.rotation_euler = d.to_track_quat("Z", "Y").to_euler()
+    sh = cyl("lamp shade", 0.24, 0.32, top + Vector((0, 0, 0.12)), M.lampshade, C, verts=48, smooth=True)
+    me = sh.data
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    caps = [f for f in bm.faces if abs(f.normal.z) > 0.9]
+    bmesh.ops.delete(bm, geom=caps, context="FACES")
+    bm.to_mesh(me)
+    bm.free()
+    lights.point("floor lamp", top + Vector((0, 0, 0.1)), watts=4, kelvin=2700, radius=0.05)
+
+
+# ------------------------------------------------------------------------------------------------- other rooms (port)
+def port_furniture(plan, M, C, A):
+    """The app's furniture for the rooms the stills see past (dining, foyer), built the same way (plan feet)."""
+    GF = plan["levels"]["gf"]
+    tx, tz, w, l = 20.1, 25.8, 3.4, 6.6
+    pbox("dining top", tx - w / 2, GF + 2.35, tz - l / 2, tx + w / 2, GF + 2.55, tz + l / 2, M.teak, C, bevel=0.004, segs=2,
+         smooth=False)
+    for sx in (-1, 1):
+        for sz in (-1, 1):
+            lx, lz = tx + sx * (w / 2 - 0.4), tz + sz * (l / 2 - 0.4)
+            pbox("dining leg", lx - 0.15, GF, lz - 0.15, lx + 0.15, GF + 2.35, lz + 0.15, M.teak, C, bevel=0.003, segs=1,
+                 smooth=False)
+    for i in range(3):
+        z = tz - l / 2 + l * (i + 0.5) / 3
+        for s in (-1, 1):
+            cx = tx + s * (w / 2 + 0.9)
+            soft("dining seat", cx - 0.75, GF + 1.4, z - 0.75, cx + 0.75, GF + 1.7, z + 0.75, M.fabric, C, r=0.03)
+            soft("dining back", cx + s * 0.62 - 0.08, GF + 1.7, z - 0.72, cx + s * 0.62 + 0.08, GF + 3.1, z + 0.72, M.fabric, C,
+                 r=0.03)
+            for lx in (-0.62, 0.62):
+                for lz in (-0.62, 0.62):
+                    pbox("chair leg", cx + lx - 0.06, GF, z + lz - 0.06, cx + lx + 0.06, GF + 1.42, z + lz + 0.06, M.teak, C,
+                         bevel=0.0, smooth=False)
+    for zz in (24.3, 27.3):
+        A.place("modern_ceiling_lamp_01", V(tx, GF + 6.8, zz), 0, c=C)
+    A.place("modern_wooden_cabinet", V(50.5, GF, 27.7), 0, c=C)
+    A.place("potted_plant_04", V(50.4, GF, 30.0), 0, c=C)
+
+
+# ------------------------------------------------------------------------------------------------- exterior styling
+def style_exterior(plan, M, C, A, lights):
+    y = plan["levels"]["gf"]
+    # trees: on the footpaths (both sides of the road) and in the plot's south-west corner
+    A.place("island_tree_02", V(66.5, 0.4, 44.0), 2.2, c=C, scale=1.35)
+    A.place("island_tree_02", V(7.0, 0.4, 44.0), 0.7, c=C, scale=1.25)
+    A.place("island_tree_02", V(30.0, 0.4, 78.5), 4.0, c=C, scale=1.3)
+    A.place("island_tree_02", V(-4.0, 0.0, 30.0), 1.0, c=C, scale=1.4)
+    # hedges inside the front compound wall
+    hedge = MB("hedges", C)
+    hedge.box(0.3, 0.05, 38.9, 14.5, 3.0, 39.9, M.hedge)
+    hedge.box(25.6, 0.05, 38.4, 43.2, 2.6, 39.9, M.hedge)
+    hedge.box(48.7, 0.05, 38.6, 51.9, 2.2, 39.9, M.hedge)
+    ho = hedge.finish()
+    md = ho.modifiers.new("sub", "SUBSURF")
+    md.subdivision_type = "SIMPLE"
+    md.levels = md.render_levels = 4
+    tex = bpy.data.textures.new("hedge noise", "CLOUDS")
+    tex.noise_scale = 0.12
+    md = ho.modifiers.new("disp", "DISPLACE")
+    md.texture = tex
+    md.strength = 0.06
+    md.texture_coords = "GLOBAL"
+    sm = ho.modifiers.new("smooth", "SMOOTH")
+    sm.factor = 0.5
+    sm.iterations = 3
+    for p in ho.data.polygons:
+        p.use_smooth = True
+    # flowering shrubs in front of the hedges
+    import random
+    rnd = random.Random(5)
+    for x in [1.5 + i * 1.3 for i in range(10)] + [26.5 + i * 1.4 for i in range(12)]:
+        A.place("shrub_03", V(x, 0.05, 38.5 + rnd.uniform(-0.2, 0.1)), rnd.uniform(0, 6.28), c=C, scale=rnd.uniform(2.2, 3.0),
+                variant=rnd.choice("ab"))
+    # the car in the parking, nose toward the gate
+    car(C, M, V(55.0, 0.25, 36.4))
+    # warm lights: uplights washing the stone and the teak fins, lanterns on the gate pillars (about 600 lm, 40 deg)
+    for x in (16.5, 19.5, 22.5):
+        lights.spot(f"uplight court {x}", V(x, 0.2, 38.95), (-0.25, 0, 1), watts=30, kelvin=2700, angle=40, blend=0.7,
+                    radius=0.02)
+    for i in range(0, 9, 2):
+        x = 27.6 + i * (12.8 / 8)
+        lights.spot(f"uplight fin {i}", V(x, 0.15, 38.0), (-0.2, 0, 1), watts=30, kelvin=2700, angle=30, blend=0.7, radius=0.02)
+    lamp_glass = M.emit("lamp glass", 2700, 25.0)
+    for x in (43.8, 48.9, 51.9, 63.6):
+        pbox("pillar lamp", x - 0.25, 4.6, 40.0, x + 0.25, 5.25, 40.5, lamp_glass, C, bevel=0.01, segs=1, smooth=False)
+        pbox("pillar lamp cap", x - 0.3, 5.25, 39.95, x + 0.3, 5.35, 40.55, M.black, C, bevel=0.005, segs=1, smooth=False)
+        lights.point(f"pillar {x}", V(x, 4.95, 40.25), watts=1.5, kelvin=2700, radius=0.06)
+    lights.spot("porch", V(47.75, y + 9.2, 33.0), (0, 0, -1), watts=30, kelvin=2700, angle=70, blend=0.6, radius=0.03)
+
+
+def car(C, M, nose):
+    """a simple modern crossover, 4.3 m long, front bumper at `nose` (Blender metres), pointing +X (to the road),
+    its width along +Y from nose.y"""
+    L, W, H = 4.3, 1.8, 1.55
+    base = Vector((nose.x - L, nose.y, nose.z))
+    prof = [(0.0, 0.32), (0.05, 0.62), (0.25, 0.86), (1.0, 0.94), (3.55, 0.96), (4.18, 0.82), (4.3, 0.62), (4.25, 0.33),
+            (3.75, 0.30), (3.6, 0.5), (3.15, 0.52), (3.0, 0.3), (1.3, 0.3), (1.15, 0.5), (0.7, 0.52), (0.55, 0.3)]
+    body = extrude_profile("car body", prof, W, M.carPaint, C)
+    body.location = base
+    bv = body.modifiers.new("bevel", "BEVEL")
+    bv.width = 0.05
+    bv.segments = 4
+    bv.limit_method = "ANGLE"
+    cab = [(0.95, 0.94), (1.55, 1.42), (2.05, H), (3.45, H - 0.02), (3.85, 1.38), (4.0, 0.95)]
+    gh = extrude_profile("car cabin", cab, W - 0.16, M.tint, C)
+    gh.location = base + Vector((0, 0.08, 0))
+    bv = gh.modifiers.new("bevel", "BEVEL")
+    bv.width = 0.06
+    bv.segments = 4
+    roof = extrude_profile("car roof", [(1.9, H - 0.02), (2.05, H + 0.015), (3.45, H), (3.6, H - 0.04)], W - 0.26,
+                           M.carPaint, C)
+    roof.location = base + Vector((0, 0.13, 0))
+    for wx in (0.92, 3.38):
+        for yy in (0.13, W - 0.13):
+            cyl("tyre", 0.33, 0.22, base + Vector((wx, yy, 0.33)), M.tyre, C, rot=(R, 0, 0), bevel=0.04)
+            cyl("rim", 0.22, 0.225, base + Vector((wx, yy, 0.33)), M.chrome, C, rot=(R, 0, 0), verts=10)
+    head = M.emit("headlamp", 5500, 2.0)
+    rbox("headlight", (0.04, 0.4, 0.07), base + Vector((L - 0.04, 0.35, 0.78)), head, C, bevel=0.01, segs=1, smooth=False)
+    rbox("headlight", (0.04, 0.4, 0.07), base + Vector((L - 0.04, W - 0.35, 0.78)), head, C, bevel=0.01, segs=1, smooth=False)
+    rbox("grille", (0.03, 0.9, 0.16), base + Vector((L - 0.02, W / 2, 0.55)), M.black, C, bevel=0.01, segs=1, smooth=False)
+    rbox("taillight", (0.04, W - 0.2, 0.06), base + Vector((0.02, W / 2, 0.86)), M.emit("tail", 1200, 0.6), C, bevel=0.01,
+         segs=1, smooth=False)
+    return body
+
+
+def extrude_profile(name, prof, width, mat, C):
+    bm = bmesh.new()
+    a = [bm.verts.new((x, 0, z)) for x, z in prof]
+    b = [bm.verts.new((x, width, z)) for x, z in prof]
+    bm.faces.new(a)
+    bm.faces.new(b[::-1])
+    n = len(prof)
+    for i in range(n):
+        j = (i + 1) % n
+        bm.faces.new((a[i], a[j], b[j], b[i]))
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    ob = mesh_obj(name, bm, [mat], C, smooth=False)
+    box_uv(ob.data)
+    return ob
+
+
+# ====================================================================================================== lights
+class Lights:
+    def __init__(self, C):
+        self.C = C
+
+    def _obj(self, name, ld, loc):
+        ob = bpy.data.objects.new(name, ld)
+        ob.location = loc
+        self.C.objects.link(ob)
+        return ob
+
+    def point(self, name, loc, watts, kelvin, radius=0.05):
+        ld = bpy.data.lights.new(name, "POINT")
+        ld.energy = watts
+        ld.use_temperature = True
+        ld.temperature = kelvin
+        ld.shadow_soft_size = radius
+        return self._obj(name, ld, loc)
+
+    def spot(self, name, loc, direction, watts, kelvin, angle=60, blend=0.5, radius=0.02, z_off=0):
+        ld = bpy.data.lights.new(name, "SPOT")
+        ld.energy = watts
+        ld.use_temperature = True
+        ld.temperature = kelvin
+        ld.spot_size = math.radians(angle)
+        ld.spot_blend = blend
+        ld.shadow_soft_size = radius
+        ob = self._obj(name, ld, loc)
+        ob.rotation_euler = (-Vector(direction)).to_track_quat("Z", "Y").to_euler()
+        return ob
+
+    def area(self, name, loc, size, watts, kelvin, aim=(0, 0, -1)):
+        ld = bpy.data.lights.new(name, "AREA")
+        ld.energy = watts
+        ld.use_temperature = True
+        ld.temperature = kelvin
+        ld.shape = "RECTANGLE"
+        ld.size, ld.size_y = size
+        ob = self._obj(name, ld, loc)
+        ob.rotation_euler = (-Vector(aim)).to_track_quat("Z", "Y").to_euler()
+        return ob
+
+
+def sun_direction(hour, day=30, lat=14.2):
+    """unit vector toward the sun, Blender axes (X east, Y north, Z up); same model as src/env.js"""
+    la = math.radians(lat)
+    dec = math.radians(-23.44 * math.cos(2 * math.pi / 365 * (day + 10)))
+    H = math.radians((hour - 12) * 15)
+    alt = math.asin(math.sin(la) * math.sin(dec) + math.cos(la) * math.cos(dec) * math.cos(H))
+    az = math.atan2(-math.sin(H), math.tan(dec) * math.cos(la) - math.sin(la) * math.cos(H))
+    north, east, up = math.cos(az) * math.cos(alt), math.sin(az) * math.cos(alt), math.sin(alt)
+    return Vector((east, north, up)).normalized(), alt, az
+
+
+def setup_world_and_sun(C, hour, day, sun_strength, sky_strength, sun_angle=0.8):
+    d, alt, az = sun_direction(hour, day)
+    w = bpy.data.worlds.new("sky")
+    bpy.context.scene.world = w
+    w.use_nodes = True
+    nt = w.node_tree
+    nt.nodes.clear()
+    sky = nt.nodes.new("ShaderNodeTexSky")
+    sky.sky_type = "MULTIPLE_SCATTERING"
+    sky.sun_disc = False
+    sky.sun_elevation = alt
+    sky.sun_rotation = az % (2 * math.pi)
+    sky.altitude = 700.0                     # Chitradurga is about 730 m above sea level
+    sky.air_density = 1.0
+    sky.aerosol_density = 1.6                # a little haze
+    bg = nt.nodes.new("ShaderNodeBackground")
+    bg.inputs["Strength"].default_value = sky_strength
+    out = nt.nodes.new("ShaderNodeOutputWorld")
+    nt.links.new(sky.outputs[0], bg.inputs[0])
+    nt.links.new(bg.outputs[0], out.inputs[0])
+    ld = bpy.data.lights.new("sun", "SUN")
+    ld.energy = sun_strength
+    ld.angle = math.radians(sun_angle)
+    ld.use_temperature = True
+    ld.temperature = 4300 if math.degrees(alt) > 18 else 3600
+    ob = bpy.data.objects.new("sun", ld)
+    ob.rotation_euler = d.to_track_quat("Z", "Y").to_euler()
+    C.objects.link(ob)
+    print(f"  sun: {hour:.2f} h, altitude {math.degrees(alt):.1f} deg, azimuth {math.degrees(az) % 360:.1f} deg")
+    return ob
+
+
+# ====================================================================================================== cameras + render
+SHOTS = {
+    # eye 1.5 m above the ground-floor finish, level camera (two-point perspective), lens shift for the walkway
+    "living": dict(pos=(27.9, 1.5 + 1.5 / FT, 20.2), look=(33.6, 1.5 + 1.5 / FT, 33.0), lens=17.0, shift_y=0.16, hour=8.0,
+                   exposure=0.6, sun=12.0, sky=1.2),
+    # from the far footpath, north-east of the plot, golden-hour sun low in the east-south-east
+    "front": dict(pos=(72.0, 5.4, 79.0), look=(38.0, 5.4, 34.0), lens=24.0, shift_y=0.12, hour=7.05, exposure=-1.4,
+                  sun=9.0, sky=1.4),
+}
+
+
+def camera(shot):
+    s = SHOTS[shot]
+    cd = bpy.data.cameras.new(shot)
+    cd.lens = s["lens"]
+    cd.sensor_width = 36
+    cd.shift_y = s["shift_y"]
+    cd.clip_start = 0.05
+    cd.clip_end = 500
+    ob = bpy.data.objects.new("cam_" + shot, cd)
+    bpy.context.scene.collection.objects.link(ob)
+    p, t = V(*s["pos"]), V(*s["look"])
+    ob.location = p
+    d = t - p
+    ob.rotation_euler = d.to_track_quat("-Z", "Y").to_euler()
+    bpy.context.scene.camera = ob
+    return ob
+
+
+def render_settings(res, samples, exposure, threads=0):
+    sc = bpy.context.scene
+    sc.render.engine = "CYCLES"
+    cy = sc.cycles
+    cy.device = "CPU"
+    cy.samples = samples
+    cy.use_adaptive_sampling = True
+    cy.adaptive_threshold = 0.02
+    cy.adaptive_min_samples = 0
+    cy.use_denoising = True
+    cy.denoiser = "OPENIMAGEDENOISE"
+    try:
+        cy.denoising_input_passes = "RGB_ALBEDO_NORMAL"
+        cy.denoising_prefilter = "ACCURATE"
+    except Exception:
+        pass
+    cy.max_bounces = 12
+    cy.diffuse_bounces = 5
+    cy.glossy_bounces = 4
+    cy.transmission_bounces = 8
+    cy.transparent_max_bounces = 32
+    cy.volume_bounces = 0
+    cy.caustics_reflective = False
+    cy.caustics_refractive = False
+    cy.sample_clamp_direct = 0
+    cy.sample_clamp_indirect = 6.0
+    cy.blur_glossy = 1.0
+    cy.use_light_tree = True
+    try:
+        cy.use_guiding = True
+        cy.use_surface_guiding = True
+    except Exception:
+        pass
+    sc.render.resolution_x, sc.render.resolution_y = res
+    sc.render.resolution_percentage = 100
+    sc.render.threads_mode = "FIXED" if threads else "AUTO"
+    if threads:
+        sc.render.threads = threads
+    sc.render.use_persistent_data = False
+    sc.view_settings.view_transform = "AgX"
+    sc.view_settings.look = "AgX - Medium High Contrast"
+    sc.view_settings.exposure = exposure
+    sc.render.image_settings.file_format = "PNG"
+    sc.render.image_settings.color_depth = "8"
+
+
+def vignette(path, strength=0.22):
+    try:
+        import numpy as np
+    except Exception:
+        return
+    img = bpy.data.images.load(str(path))
+    w, h = img.size
+    px = np.array(img.pixels[:], dtype=np.float32).reshape(h, w, 4)
+    yy, xx = np.mgrid[0:h, 0:w]
+    r = np.sqrt(((xx - w / 2) / (w / 2)) ** 2 + ((yy - h / 2) / (h / 2)) ** 2) / math.sqrt(2)
+    f = 1 - strength * np.clip(r, 0, 1) ** 2.2
+    px[..., :3] *= f[..., None]
+    img.pixels[:] = px.ravel()
+    img.filepath_raw = str(path)
+    img.file_format = "PNG"
+    img.save()
+    bpy.data.images.remove(img)
+
+
+# ====================================================================================================== main
+def build(args):
+    t0 = time.time()
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    plan = json.loads(Path(args.plan).read_text())
+    assets = Path(args.assets)
+    M = Mats(assets / "tex", args.extra)
+    house = coll("house")
+    C_struct = coll("structure", house)
+    C_fix = coll("fixtures", house)
+    C_style = coll("styling", house)
+    C_env = coll("surroundings")
+    C_light = coll("lights")
+    C_assets = coll("asset sources")
+    A = Assets([assets / "models", Path(args.extra) / "models" if args.extra else None], C_assets)
+    lights = Lights(C_light)
+    build_structure(plan, M, C_struct)
+    build_fixtures(plan, M, C_fix, A)
+    build_env(M, C_env, A)
+    style_living(plan, M, C_style, A, lights)
+    port_furniture(plan, M, C_style, A)
+    style_exterior(plan, M, C_env, A, lights)
+    vl = bpy.context.view_layer
+    vl.layer_collection.children[C_assets.name].exclude = True
+    print(f"  built in {time.time() - t0:.1f} s: {len(bpy.data.objects)} objects")
+    return plan, M
+
+
+def main(argv):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--plan", default=str(ROOT / "public/plan.json"))
+    ap.add_argument("--assets", default=str(ROOT / "public/assets"))
+    ap.add_argument("--extra", default=os.environ.get("HOUSE_EXTRA_ASSETS", ""))
+    ap.add_argument("--shot", default="living", choices=list(SHOTS) + ["none"])
+    ap.add_argument("--res", default="960x540")
+    ap.add_argument("--samples", type=int, default=64)
+    ap.add_argument("--out", default=".")
+    ap.add_argument("--name", default="")
+    ap.add_argument("--blend", default="")
+    ap.add_argument("--threads", type=int, default=0)
+    ap.add_argument("--exposure", type=float, default=None)
+    ap.add_argument("--hour", type=float, default=None)
+    ap.add_argument("--set", action="append", default=[], help="override a shot value, e.g. lens=20")
+    args = ap.parse_args(argv)
+    shot = args.shot
+    if shot != "none":
+        for kv in args.set:
+            k, v = kv.split("=", 1)
+            SHOTS[shot][k] = json.loads(v)
+        if args.hour is not None:
+            SHOTS[shot]["hour"] = args.hour
+    plan, M = build(args)
+    if args.blend:
+        bpy.ops.wm.save_as_mainfile(filepath=str(Path(args.blend).resolve()), compress=True)
+    if shot == "none":
+        return
+    s = SHOTS[shot]
+    setup_world_and_sun(bpy.context.scene.collection, s["hour"], 30, s["sun"], s["sky"])
+    camera(shot)
+    res = tuple(int(v) for v in args.res.lower().split("x"))
+    render_settings(res, args.samples, s["exposure"] if args.exposure is None else args.exposure, args.threads)
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    path = out / (args.name or f"{shot}_{res[0]}x{res[1]}_{args.samples}spp.png")
+    bpy.context.scene.render.filepath = str(path)
+    t = time.time()
+    bpy.ops.render.render(write_still=True)
+    dt = time.time() - t
+    vignette(path)
+    print(f"RENDERED {path} in {dt:.1f} s ({res[0]}x{res[1]}, {args.samples} spp max)")
+    with open(out / "render_times.txt", "a") as f:
+        f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}\t{path.name}\t{res[0]}x{res[1]}\t{args.samples} spp\t{dt:.1f} s\n")
+
+
+DESIGN_NOTES = """
+On the drawings (ported exactly): walls, door and passage gaps, the window schedule's sizes, slabs and voids, stair,
+railings, roof, parapet, stair room, wardrobes, seat steps, pool, steps, pebble court, indoor garden, planter.
+Suggestions (not on the drawings): every finish, the fluted teak wall, the marble TV wall, false ceilings, coves, spots,
+pendants, curtains, all furniture and decor, the car, trees, hedges, outdoor lights, footpaths.
+"""
+
+if __name__ == "__main__":
+    argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else sys.argv[1:]
+    main(argv)
