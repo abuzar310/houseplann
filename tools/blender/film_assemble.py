@@ -9,7 +9,7 @@ FRAMES_DIR holds one folder per shot (01_front_push/f0001.png ...). Edit rules f
 - the opening title on the first shot (serif, lower left, fades in 0.5-1.3 s, out by 4.5 s);
 - an end card on black (title + place), 3 s.
 A frame that is missing (a draft rendered with film.py --step) repeats the last frame before it, so a draft still
-plays at the right length. Needs Pillow and ffmpeg. No music yet.
+plays at the right length. Needs Pillow and ffmpeg. --music adds the soundtrack.
 """
 import argparse
 import os
@@ -57,6 +57,7 @@ def main():
     ap.add_argument("frames")
     ap.add_argument("out")
     ap.add_argument("--sheet", default="")
+    ap.add_argument("--music", default="", help="a WAV from tools/film_music.py: trimmed, faded out, set to -14 LUFS")
     a = ap.parse_args()
     src = Path(a.frames)
     fps = fs.FPS
@@ -121,12 +122,20 @@ def main():
 
         out = Path(a.out)
         out.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run([os.environ.get("FFMPEG", "ffmpeg"), "-y", "-v", "error", "-framerate", str(fps), "-i", str(tmp / "%05d.png"),
+        ffmpeg = os.environ.get("FFMPEG", "ffmpeg")
+        video = tmp / "video.mp4" if a.music else out
+        subprocess.run([ffmpeg, "-y", "-v", "error", "-framerate", str(fps), "-i", str(tmp / "%05d.png"),
                         "-vf", "scale=in_range=full:out_range=tv:out_color_matrix=bt709,format=yuv420p",
                         "-c:v", "libx264", "-preset", "slow", "-crf", "17", "-pix_fmt", "yuv420p",
                         "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
-                        "-color_range", "tv", "-movflags", "+faststart", str(out)], check=True)
-        print(f"FILM {out}: {k} frames, {k / fps:.1f} s, {w}x{h}")
+                        "-color_range", "tv", "-movflags", "+faststart", str(video)], check=True)
+        if a.music:
+            dur = k / fps
+            subprocess.run([ffmpeg, "-y", "-v", "error", "-i", str(video), "-i", a.music, "-filter:a",
+                            f"atrim=0:{dur:.3f},afade=t=out:st={dur - 2.5:.3f}:d=2.5,loudnorm=I=-14:TP=-1.5:LRA=11",
+                            "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-shortest",
+                            "-movflags", "+faststart", str(out)], check=True)
+        print(f"FILM {out}: {k} frames, {k / fps:.1f} s, {w}x{h}" + (", with music" if a.music else ", no music"))
 
         if a.sheet:   # the middle frame of every shot, 5 across
             mids = [src / s["id"] / f"f{fs.frames(s) // 2:04d}.png" for s in fs.SHOTS]

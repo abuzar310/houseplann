@@ -7,6 +7,7 @@
 #   test    a tiny render that finds a working graphics card (OptiX, else CUDA) and remembers it
 #   stills  the four final pictures (master, kitchen, living, front) at 1920x1080; skips ones already made
 #   speed   times a 1920x1080 film frame at two quality levels and estimates the whole film
+#   join    joins the film frames on disk again (film does this itself at the end)
 #   film    the first-cut film (tools/blender/film_shots.py) in passes, every 8th frame, then every 2nd, then all,
 #           until FILM_HOURS after the run started (default 10, under Kaggle's 12 h), then joins it: film.mp4
 #
@@ -169,12 +170,26 @@ film() {
     done
     say "film pass $step done: $(find "$OUT/film" -name 'f*.png' | wc -l) frames on disk, $(grep -h 'DONE' "$LOGS"/film-*.log | tail -1 | grep -oE '[0-9.]+ s a frame' || echo '?') (last shot)"
   done
-  if ! command -v ffmpeg >/dev/null; then
-    python3 -m pip install -q imageio-ffmpeg >"$LOGS/ffmpeg-pip.log" 2>&1
-    ff=$(python3 -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())" 2>/dev/null) && export FFMPEG="$ff"
+  join_film
+}
+
+# Join the frames on disk into film.mp4, with the music (tools/film_music.py: 80 bpm, one 3 s bar per shot).
+join_film() {
+  local py="$CACHE/py/bin/python" bars swell music=""
+  if [ ! -x "$py" ]; then
+    python3 -m venv "$CACHE/py" >"$LOGS/pip-film.log" 2>&1 \
+      && "$py" -m pip install -q --disable-pip-version-check pillow numpy soundfile imageio-ffmpeg >>"$LOGS/pip-film.log" 2>&1
   fi
-  if python3 "$REPO/tools/blender/film_assemble.py" "$OUT/film" "$WORK/film.mp4" --sheet "$WORK/film_sheet.jpg" \
-       >"$LOGS/assemble.log" 2>&1; then
+  "$py" -c "import PIL" 2>/dev/null || py=python3
+  command -v ffmpeg >/dev/null || export FFMPEG="$("$py" -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())' 2>/dev/null)"
+  read -r bars swell < <("$py" "$REPO/tools/blender/film_shots.py" music)
+  if "$py" "$REPO/tools/film_music.py" "$OUT/music.wav" --bars "$bars" --lift 999 --swell "$swell" >"$LOGS/music.log" 2>&1; then
+    music="$OUT/music.wav"
+  else
+    say "no music (see out/logs/music.log): $(tail -1 "$LOGS/music.log")"
+  fi
+  if "$py" "$REPO/tools/blender/film_assemble.py" "$OUT/film" "$WORK/film.mp4" --sheet "$WORK/film_sheet.jpg" \
+       ${music:+--music "$music"} >"$LOGS/assemble.log" 2>&1; then
     say "$(grep -m1 '^FILM' "$LOGS/assemble.log")"
   else
     say "joining the film FAILED. Last lines of out/logs/assemble.log:"; tail -6 "$LOGS/assemble.log" | tee -a "$REPORT"
@@ -190,8 +205,9 @@ for step in "$@"; do
     stills) stills ;;
     speed) speed ;;
     film) film ;;
+    join) join_film ;;
     all) setup && gpu_test && stills && speed ;;
-    *) echo "usage: bash tools/kaggle/run.sh [setup|test|stills|speed|film|all ...]"; exit 2 ;;
+    *) echo "usage: bash tools/kaggle/run.sh [setup|test|stills|speed|film|join|all ...]"; exit 2 ;;
   esac
   status=$?
   [ $status -eq 0 ] || break

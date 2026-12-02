@@ -58,6 +58,10 @@ if __name__ == "__main__":
     import sys
     if sys.argv[1:] == ["ids"]:
         print(" ".join(s["id"] for s in SHOTS))
+    elif sys.argv[1:] == ["music"]:   # bars of music for the whole film, and the bar where the last shot starts
+        import math
+        body = sum(s["bars"] for s in SHOTS)
+        print(body + math.ceil(END_CARD["seconds"] / BAR), body - SHOTS[-1]["bars"])
     else:
         total = sum(frames(s) for s in SHOTS)
         for s in SHOTS:
