@@ -1,44 +1,51 @@
-# Rendering on a free Kaggle GPU
+# Rendering on a rented or borrowed graphics card (not on Kaggle)
 
-Kaggle notebooks give about 30 free GPU hours a week (two NVIDIA T4 cards, sessions up to 12 hours). `run.sh`
-downloads Blender 5.2 and the Poly Haven models, finds the graphics card, renders the four final pictures and times
-film frames. Blender uses both T4 cards.
+`run.sh` downloads Blender 5.2 and the Poly Haven models, finds the graphics card, renders the four final pictures,
+times film frames, and renders the first-cut film. It runs on any Linux machine with an NVIDIA card, or slowly on a
+processor alone.
 
-## Once: the account
-1. Sign up at kaggle.com (Register, then "Register with Google" works).
-2. Verify your phone: profile picture (top right) > Settings > Phone verification. Without it Kaggle does not allow
-   the GPU or the internet in a notebook.
+## Kaggle does not allow this (2 Dec 2026)
 
-## Each time: the notebook
-1. Create > New Notebook.
-2. Settings (menu at the top, or the panel on the right):
-   - **Accelerator: GPU T4 x2**;
-   - **Internet: on**.
-3. Paste this into the first cell and run it (the play button, or Shift+Enter):
+Kaggle's free GPUs cannot be used for rendering. Its systems cancel the run ("Canceled by backend. Exit code: 137").
+Kaggle staff: "Kaggles systems stop workloads that consume resources like GPUs that are not data science related
+(ex. cannot be used for render farming)" (kaggle.com/product-feedback/317863).
 
-   ```
-   !rm -rf /tmp/houseplann && git clone -q --depth 1 -b claude/beautiful-hopper-jg2dsk https://github.com/abuzar310/houseplann /tmp/houseplann
-   !bash /tmp/houseplann/tools/kaggle/run.sh all
-   ```
+What happened here on 2 Dec 2026, on two T4 cards:
+- three runs of this script were cancelled 1.5–2 minutes in, each time just after Blender began to render;
+- the one that got furthest shows the script itself works: `OK: render device: OPTIX: Tesla T4, Tesla T4; test picture
+  rendered in 9.8 s`;
+- a test with heavy GPU work from ordinary Python code ran untouched, with 1.7 GB of 32 GB memory in use, so the
+  cancelling is about Blender, not about memory or the account.
 
-   It prints a line for each step. Setup takes a few minutes, then the test picture, the four pictures and the
-   speed test.
-4. When it says `finished`, open the Output panel on the right (`/kaggle/working`) and download `stills.zip` and
-   `report.txt`.
-5. **Stop the session** (the power button at the top) as soon as you have the files. The weekly GPU hours count
-   while a session is open, even when nothing runs.
+So `run.sh` now stops at once on Kaggle and runs nothing. Do not work around it: that risks the account.
 
-For a long render you do not want to watch: Save Version > "Save & Run All (Commit)". Kaggle then runs the notebook
-in the background, up to 12 hours, with the browser closed, and keeps `/kaggle/working` as that version's output.
+## Where it can run
 
-## What `report.txt` says
-- `GPU:` the cards Kaggle gave (two Tesla T4 lines).
-- `OK: render device: OPTIX: Tesla T4, Tesla T4`: Blender found both cards. If OptiX fails it tries CUDA. If both
-  fail it stops instead of rendering on the CPU.
-- One line per picture with its render time.
-- `film frame at 1920x1080, 32 samples: N s`, and the same at 96 samples, with the time for the whole ~93 s film. This
-  decides the film's quality setting and how many sessions it needs.
+- **A rented card** (RunPod, Vast.ai and similar; an RTX 4090 was about $0.30–0.40 an hour in 2026): open a terminal
+  on the machine, then run the two commands below. Check the provider's rules first.
+- **A friend's PC or laptop** with an NVIDIA RTX card: the same on Linux; on Windows follow `HANDOFF.md` section 4.
+- **No graphics card:** it works but is slow. On 4 processor cores a 1280x720 film frame takes 35–50 s.
 
-Steps can be run on their own: `run.sh setup`, `test`, `stills`, `speed`. Pictures already in
-`/kaggle/working/out/stills` are skipped, but `/kaggle/working` is empty in a new session unless the notebook was saved
-with its output.
+```bash
+git clone --depth 1 -b claude/beautiful-hopper-jg2dsk https://github.com/abuzar310/houseplann && cd houseplann
+bash tools/kaggle/run.sh all film
+```
+
+Results are in `kaggle-out/`: `report.txt` (the card, times, a line per step), `stills.zip` (the four pictures),
+`film.mp4` and `film_sheet.jpg` (one frame per shot), and `out/logs` (a log per Blender run).
+
+## Steps and settings
+
+`run.sh setup | test | stills | speed | film | all` (`all` = setup, test, stills, speed). Several steps run in order.
+
+- `test` tries OptiX, then CUDA, and stops if neither works, instead of rendering for weeks on the processor.
+- `stills` skips pictures already made.
+- `film` renders `tools/blender/film_shots.py` in passes: every 8th frame, every 2nd, then all. It stops
+  `FILM_HOURS` after the start (default 10) and joins what it has, repeating the last frame where one is missing. Run it
+  again and it continues from the frames on disk.
+
+On a processor alone (how the first cut was made on 2 Dec 2026):
+
+```bash
+HOUSE_DEVICE=CPU FILM_RES=1280x720 FILM_SAMPLES=16 FILM_ARGS="--cheap marked" bash tools/kaggle/run.sh setup film
+```

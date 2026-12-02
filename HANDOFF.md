@@ -52,9 +52,15 @@ c483216 (pillows, corner teak unit, wardrobe grain).
 
 ## 4. How to run it on a laptop with a graphics card
 
-**No laptop with a graphics card (2 Dec 2026):** the free Colab GPU could not be had, so `tools/kaggle/run.sh` renders
-on Kaggle's free GPUs (two T4s, about 30 hours a week). Steps for the owner: `tools/kaggle/README.md`. It does steps
-1–5 below by itself and also times film frames.
+**Free cloud GPUs (2 Dec 2026): both closed.** The owner could not get a free Colab GPU. Kaggle's free GPUs cancel
+Blender within two minutes, and its staff say rendering is not allowed there (`tools/kaggle/README.md`), so do not use
+Kaggle. What is left: a rented card (about $0.30–0.40 an hour for an RTX 4090, a few dollars for the film), a
+friend's PC with an RTX card, or this cloud machine's processor (slow, 720p). `tools/kaggle/run.sh` does steps 1–5
+below by itself on any Linux machine and also renders the film.
+
+**First-cut film (2 Dec 2026):** `tools/blender/film_shots.py` (10 shots, 39 s + end card, from the four built
+views: front, living, dining + kitchen, master), `film.py` (renders a shot, resumes), `film_assemble.py` (cuts, dips to
+black, title, end card). No music yet. The remaining 17 shots of the brief's list need rooms that are not built.
 
 1. Install **Blender 5.2 LTS** from blender.org. Add shapely to Blender's own Python:
    `"<Blender folder>/5.2/python/bin/python" -m pip install shapely`.
