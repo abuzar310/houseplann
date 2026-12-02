@@ -2,7 +2,7 @@
 
   blender -b --python-exit-code 1 -P tools/blender/film.py -- --shot 03_living_wide --extra DIR --out DIR \
       [--res 1920x1080] [--samples 32] [--device OPTIX] [--frames 1,36,72 | --frames 1-72] [--step 4]
-      [--deadline EPOCH_SECONDS]
+      [--deadline EPOCH_SECONDS] [--cheap marked|all]
 
 Frames go to OUT/<shot>/f0001.png, f0002.png ...; frames already on disk are skipped, so a stopped run resumes where
 it stopped. The camera is placed directly for every frame (no keyframes, so no Blender 5 animation-API issues), at
@@ -85,6 +85,9 @@ def main(argv):
     ap.add_argument("--frames", default="")
     ap.add_argument("--step", type=int, default=1)
     ap.add_argument("--deadline", type=float, default=0, help="epoch seconds: stop before a frame would end after it")
+    ap.add_argument("--cheap", choices=["none", "marked", "all"], default="none",
+                    help="fewer light bounces and no path guiding (as film_tests/cycles_anim.py), for CPU rendering: "
+                         "on the shots marked light='simple' in film_shots.py, or on all")
     a = ap.parse_args(argv)
 
     shot = fs.by_id(a.shot)
@@ -111,6 +114,11 @@ def main(argv):
                        look=base.get("grade", "AgX - Medium High Contrast"), device=a.device)
     cy = sc.cycles
     cy.adaptive_threshold = a.threshold
+    if a.cheap == "all" or (a.cheap == "marked" and shot.get("light") == "simple"):
+        cy.max_bounces, cy.diffuse_bounces, cy.glossy_bounces = 6, 3, 2
+        cy.transmission_bounces, cy.transparent_max_bounces = 6, 12
+        cy.sample_clamp_indirect = 3.0
+        cy.use_guiding = False
     cy.use_animated_seed = False      # noise stays put on screen instead of boiling from frame to frame
     cy.seed = 0
     sc.render.use_persistent_data = True   # only the camera moves: keep the scene on the card between frames

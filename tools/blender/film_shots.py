@@ -17,6 +17,8 @@ Fields:
   lens     focal length in mm (the brief: never wider than 20 mm)
   look     optional (x, y, z) plan-feet target that replaces the base target
   ease     "in" (first shot) or "out" (last shot); none otherwise
+  light    "simple": daylight does the work, so film.py --cheap marked may cut bounces here with no visible loss
+           (checked on 2 Dec 2026: the living room looks the same, the kitchen's back wall goes grey)
   section  shots of one section are hard cuts; a new section starts with a dip to black
   title    optional overlay text (the assembler draws it)
 """
@@ -24,18 +26,18 @@ FPS = 24
 BAR = 3.0  # seconds
 
 SHOTS = [
-    dict(id="01_front_push", base="front", move="push", metres=1.6, lens=28, bars=2, ease="in", section="outside",
+    dict(id="01_front_push", base="front", move="push", metres=1.6, lens=28, bars=2, ease="in", light="simple", section="outside",
          title="Sri Afsar Residence"),
-    dict(id="02_front_truck", base="front", move="truck", metres=0.9, lens=35, bars=1, section="outside"),
-    dict(id="03_living_wide", base="living", move="truck", metres=-0.7, lens=20, bars=2, section="ground"),
-    dict(id="04_living_push", base="living", move="push", metres=0.45, lens=24, bars=1, section="ground"),
-    dict(id="05_living_rise", base="living", move="crane", metres=0.3, lens=22, bars=1, section="ground"),
+    dict(id="02_front_truck", base="front", move="truck", metres=0.9, lens=35, bars=1, light="simple", section="outside"),
+    dict(id="03_living_wide", base="living", move="truck", metres=-0.7, lens=20, bars=2, light="simple", section="ground"),
+    dict(id="04_living_push", base="living", move="push", metres=0.45, lens=24, bars=1, light="simple", section="ground"),
+    dict(id="05_living_rise", base="living", move="crane", metres=0.3, lens=22, bars=1, light="simple", section="ground"),
     dict(id="06_kitchen_push", base="kitchen", move="push", metres=0.45, lens=20, bars=1, section="ground",
          anchor="start"),
     dict(id="07_kitchen_truck", base="kitchen", move="truck", metres=-0.36, lens=24, bars=1, section="ground"),
     dict(id="08_master_push", base="master", move="push", metres=0.36, lens=20, bars=1, section="first"),
     dict(id="09_master_truck", base="master", move="truck", metres=0.2, lens=24, bars=1, section="first"),
-    dict(id="10_front_pull", base="front", move="pull", metres=1.4, lens=28, bars=2, ease="out", section="end"),
+    dict(id="10_front_pull", base="front", move="pull", metres=1.4, lens=28, bars=2, ease="out", light="simple", section="end"),
 ]
 
 END_CARD = dict(seconds=3.0, title="Sri Afsar Residence", subtitle="Chitradurga")

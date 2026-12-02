@@ -18,7 +18,7 @@
 #
 # Overrides (mainly for a quick check without a GPU): HOUSE_DEVICE (e.g. CPU), HOUSE_RES, HOUSE_SAMPLES,
 # HOUSE_SHOTS, HOUSE_SPEED_RES, HOUSE_SPEED_SAMPLES, HOUSE_CACHE, BLENDER_SERIES, FILM_RES, FILM_SAMPLES, FILM_STEPS,
-# FILM_HOURS.
+# FILM_HOURS, FILM_ARGS (extra film.py options, e.g. "--cheap marked" on a CPU).
 set -uo pipefail
 
 # Kaggle does not allow rendering: its systems cancel it ("Canceled by backend. Exit code: 137"), as its staff state
@@ -164,7 +164,7 @@ film() {
       log="$LOGS/film-$shot.log"
       echo "== film: $shot, every ${step} frame(s) ..."
       blend "$REPO/tools/blender/film.py" -- --shot "$shot" --extra "$ASSETS" --out "$OUT/film" --res "$res" \
-        --samples "$spp" --device "$dev" --step "$step" --deadline "$deadline" >>"$log" 2>&1 \
+        --samples "$spp" --device "$dev" --step "$step" --deadline "$deadline" ${FILM_ARGS:-} >>"$log" 2>&1 \
         || { say "film: $shot FAILED (pass $step). Last lines of out/logs/film-$shot.log:"; tail -6 "$log" | tee -a "$REPORT"; }
     done
     say "film pass $step done: $(find "$OUT/film" -name 'f*.png' | wc -l) frames on disk, $(grep -h 'DONE' "$LOGS"/film-*.log | tail -1 | grep -oE '[0-9.]+ s a frame' || echo '?') (last shot)"
