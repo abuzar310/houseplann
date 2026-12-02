@@ -1,0 +1,148 @@
+"""Render one shot of the first-cut film (shots in tools/blender/film_shots.py), frame by frame.
+
+  blender -b --python-exit-code 1 -P tools/blender/film.py -- --shot 03_living_wide --extra DIR --out DIR \
+      [--res 1920x1080] [--samples 32] [--device OPTIX] [--frames 1,36,72 | --frames 1-72] [--step 4]
+      [--deadline EPOCH_SECONDS]
+
+Frames go to OUT/<shot>/f0001.png, f0002.png ...; frames already on disk are skipped, so a stopped run resumes where
+it stopped. The camera is placed directly for every frame (no keyframes, so no Blender 5 animation-API issues), at
+constant speed, except the film's first shot (eases in over 1 s) and last shot (eases out over its last 1 s).
+Each shot is built in its own Blender run: the time of day, exposure and grade differ per shot.
+"""
+import argparse
+import os
+import sys
+import time
+import types
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+_argv = sys.argv
+sys.argv = ["film.py"]
+import bpy  # noqa: E402,I001
+import build_scene as bs  # noqa: E402
+import film_shots as fs  # noqa: E402
+sys.argv = _argv
+from mathutils import Vector  # noqa: E402
+
+EASE_S = 1.0  # seconds of speed ramp on the first and last shots
+
+
+def progress(t, total, ease):
+    """0..1 along the move at time t of a shot lasting `total` seconds: constant speed, or a linear speed ramp
+    over EASE_S at the start ("in") or the end ("out")."""
+    if not ease:
+        return t / total
+    te = min(EASE_S, total / 2)
+    if ease == "out":
+        return 1 - progress(total - t, total, "in")
+    dist = total - te / 2
+    return (t * t / (2 * te) if t < te else t - te / 2) / dist
+
+
+def camera_at(shot, base, u):
+    """position and target (Blender metres) at progress u in 0..1, centred on the base camera"""
+    p = bs.V(*base["pos"])
+    t = bs.V(*(shot.get("look") or base["look"]))
+    fwd = (t - p).normalized()
+    right = fwd.cross(Vector((0, 0, 1))).normalized()
+    d = shot["metres"] * (u if shot.get("anchor") == "start" else u - 0.5)
+    move = shot["move"]
+    if move == "push":
+        return p + fwd * d, t
+    if move == "pull":
+        return p - fwd * d, t
+    if move == "truck":
+        return p + right * d, t + right * d
+    if move == "crane":
+        up = Vector((0, 0, 1))
+        return p + up * d, t + up * d
+    raise ValueError(f"unknown move {move}")
+
+
+def frame_list(spec, n, step):
+    if spec:
+        if "-" in spec:
+            a, b = spec.split("-")
+            return list(range(int(a), int(b) + 1))
+        return [int(f) for f in spec.split(",")]
+    fr = list(range(1, n + 1, max(1, step)))
+    if fr[-1] != n:
+        fr.append(n)
+    return fr
+
+
+def main(argv):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--shot", required=True)
+    ap.add_argument("--extra", default=os.environ.get("HOUSE_EXTRA_ASSETS", ""))
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--res", default="1920x1080")
+    ap.add_argument("--samples", type=int, default=32)
+    ap.add_argument("--threshold", type=float, default=0.02)
+    ap.add_argument("--device", default=None)
+    ap.add_argument("--frames", default="")
+    ap.add_argument("--step", type=int, default=1)
+    ap.add_argument("--deadline", type=float, default=0, help="epoch seconds: stop before a frame would end after it")
+    a = ap.parse_args(argv)
+
+    shot = fs.by_id(a.shot)
+    base = bs.SHOTS[shot["base"]]
+    n = fs.frames(shot)
+    out = Path(a.out) / shot["id"]
+    out.mkdir(parents=True, exist_ok=True)
+    todo = [f for f in frame_list(a.frames, n, a.step) if not (out / f"f{f:04d}.png").exists()
+            or (out / f"f{f:04d}.png").stat().st_size == 0]
+    if not todo:
+        print(f"SHOT {shot['id']}: all frames already rendered", flush=True)
+        return
+
+    t0 = time.time()
+    root = HERE.parent.parent
+    bs.build(types.SimpleNamespace(plan=str(root / "public/plan.json"), assets=str(root / "public/assets"),
+                                   extra=a.extra))
+    sc = bpy.context.scene
+    bs.setup_world_and_sun(sc.collection, base["hour"], 30, base["sun"], base["sky"])
+    cam = bs.camera(shot["base"])
+    cam.data.lens = shot["lens"]
+    res = tuple(int(v) for v in a.res.lower().split("x"))
+    bs.render_settings(res, a.samples, base["exposure"], 0, wb=base.get("wb", 5000),
+                       look=base.get("grade", "AgX - Medium High Contrast"), device=a.device)
+    cy = sc.cycles
+    cy.adaptive_threshold = a.threshold
+    cy.use_animated_seed = False      # noise stays put on screen instead of boiling from frame to frame
+    cy.seed = 0
+    sc.render.use_persistent_data = True   # only the camera moves: keep the scene on the card between frames
+    sc.render.fps = fs.FPS
+    print(f"SHOT {shot['id']}: built in {time.time() - t0:.1f} s; {len(todo)} of {n} frames to render "
+          f"at {res[0]}x{res[1]}, {a.samples} spp", flush=True)
+
+    total = n / fs.FPS
+    times = []
+    for f in todo:
+        if a.deadline and time.time() + (sum(times) / len(times) if times else 0) > a.deadline:
+            print(f"SHOT {shot['id']} STOPPED at the deadline after {len(times)} frames", flush=True)
+            break
+        u = progress((f - 1) / fs.FPS, total - 1 / fs.FPS, shot.get("ease"))
+        pos, tgt = camera_at(shot, base, u)
+        cam.location = pos
+        cam.rotation_euler = (tgt - pos).to_track_quat("-Z", "Y").to_euler()
+        path = out / f"f{f:04d}.png"
+        tmp = out / f".f{f:04d}.png"           # written whole, then renamed: a frame on disk is always complete
+        sc.render.filepath = str(tmp)
+        t = time.time()
+        bpy.ops.render.render(write_still=True)
+        bs.vignette(tmp)
+        os.replace(tmp, path)
+        times.append(time.time() - t)
+        print(f"FRAME {shot['id']} {f}/{n} {times[-1]:.1f} s", flush=True)
+    if not times:
+        return
+    rest = times[1:] or times
+    print(f"SHOT {shot['id']} DONE {len(times)} frames in {sum(times):.0f} s; "
+          f"{sum(rest) / len(rest):.1f} s a frame after the first", flush=True)
+
+
+if __name__ == "__main__":
+    main(sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else [])

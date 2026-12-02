@@ -1,21 +1,33 @@
 #!/usr/bin/env bash
 # Render the house on a Kaggle GPU (or any Linux machine with an NVIDIA card). See tools/kaggle/README.md.
 #
-#   bash tools/kaggle/run.sh [setup|test|stills|speed|all]      (default: all)
+#   bash tools/kaggle/run.sh [setup|test|stills|speed|film|all ...]      (default: all; several steps run in order)
 #
 #   setup   download Blender (newest 5.2.x), add shapely to its Python, fetch the Poly Haven models
 #   test    a tiny render that finds a working graphics card (OptiX, else CUDA) and remembers it
 #   stills  the four final pictures (master, kitchen, living, front) at 1920x1080; skips ones already made
 #   speed   times a 1920x1080 film frame at two quality levels and estimates the whole film
+#   film    the first-cut film (tools/blender/film_shots.py) in passes, every 8th frame, then every 2nd, then all,
+#           until FILM_HOURS after the run started (default 10, under Kaggle's 12 h), then joins it: film.mp4
 #
 # Results go to /kaggle/working (Kaggle's saved output folder), elsewhere to ./kaggle-out:
 #   report.txt    the summary: GPU, device, times, film estimate
 #   stills.zip    the pictures, to download
+#   film.mp4      the film, and film_sheet.jpg (one frame per shot)
 #   out/          everything, with a log of every Blender run in out/logs
 #
 # Overrides (mainly for a quick check without a GPU): HOUSE_DEVICE (e.g. CPU), HOUSE_RES, HOUSE_SAMPLES,
-# HOUSE_SHOTS, HOUSE_SPEED_RES, HOUSE_SPEED_SAMPLES, HOUSE_CACHE, BLENDER_SERIES.
+# HOUSE_SHOTS, HOUSE_SPEED_RES, HOUSE_SPEED_SAMPLES, HOUSE_CACHE, BLENDER_SERIES, FILM_RES, FILM_SAMPLES, FILM_STEPS,
+# FILM_HOURS.
 set -uo pipefail
+
+# Kaggle does not allow rendering: its systems cancel it ("Canceled by backend. Exit code: 137"), as its staff state
+# (kaggle.com/product-feedback/317863: GPUs "cannot be used for render farming"). Three runs on 2 Dec 2026 were
+# cancelled within two minutes. So this script refuses to run there, to protect the account.
+if [ -d /kaggle/working ]; then
+  echo "== STOPPED: Kaggle does not allow rendering and cancels it. Nothing was run. See tools/kaggle/README.md."
+  exit 1
+fi
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 if [ -d /kaggle/working ]; then WORK=/kaggle/working; else WORK="$REPO/kaggle-out"; fi
@@ -27,6 +39,7 @@ BL="$CACHE/blender"
 ASSETS="$CACHE/blender-assets"
 SERIES="${BLENDER_SERIES:-5.2}"
 FILM_FRAMES=2232   # the planned film: 27 shots on 3 s bars, about 93 s at 24 fps (docs/film/BRIEF.md)
+RUN_START=$(date +%s)
 mkdir -p "$OUT" "$LOGS" "$CACHE"
 
 say() { echo "== $*" | tee -a "$REPORT"; }
@@ -140,14 +153,48 @@ speed() {
   done
 }
 
-case "${1:-all}" in
-  setup) setup ;;
-  test) gpu_test ;;
-  stills) stills ;;
-  speed) speed ;;
-  all) setup && gpu_test && stills && speed ;;
-  *) echo "usage: bash tools/kaggle/run.sh [setup|test|stills|speed|all]"; exit 2 ;;
-esac
-status=$?
-say "finished '${1:-all}'. Files are in $WORK: report.txt, stills.zip, out/"
+film() {
+  local dev res spp deadline step shot log ff
+  dev=$(device); res="${FILM_RES:-1920x1080}"; spp="${FILM_SAMPLES:-32}"
+  deadline=$(awk -v s="$RUN_START" -v h="${FILM_HOURS:-10}" 'BEGIN{printf "%d", s + h * 3600}')
+  say "film: $res, $spp samples on $dev, passes ${FILM_STEPS:-8 2 1}, until $(date -u -d "@$deadline" '+%H:%M UTC')"
+  for step in ${FILM_STEPS:-8 2 1}; do
+    for shot in $(python3 "$REPO/tools/blender/film_shots.py" ids); do
+      [ "$(date +%s)" -lt "$deadline" ] || break 2
+      log="$LOGS/film-$shot.log"
+      echo "== film: $shot, every ${step} frame(s) ..."
+      blend "$REPO/tools/blender/film.py" -- --shot "$shot" --extra "$ASSETS" --out "$OUT/film" --res "$res" \
+        --samples "$spp" --device "$dev" --step "$step" --deadline "$deadline" >>"$log" 2>&1 \
+        || { say "film: $shot FAILED (pass $step). Last lines of out/logs/film-$shot.log:"; tail -6 "$log" | tee -a "$REPORT"; }
+    done
+    say "film pass $step done: $(find "$OUT/film" -name 'f*.png' | wc -l) frames on disk, $(grep -h 'DONE' "$LOGS"/film-*.log | tail -1 | grep -oE '[0-9.]+ s a frame' || echo '?') (last shot)"
+  done
+  if ! command -v ffmpeg >/dev/null; then
+    python3 -m pip install -q imageio-ffmpeg >"$LOGS/ffmpeg-pip.log" 2>&1
+    ff=$(python3 -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())" 2>/dev/null) && export FFMPEG="$ff"
+  fi
+  if python3 "$REPO/tools/blender/film_assemble.py" "$OUT/film" "$WORK/film.mp4" --sheet "$WORK/film_sheet.jpg" \
+       >"$LOGS/assemble.log" 2>&1; then
+    say "$(grep -m1 '^FILM' "$LOGS/assemble.log")"
+  else
+    say "joining the film FAILED. Last lines of out/logs/assemble.log:"; tail -6 "$LOGS/assemble.log" | tee -a "$REPORT"
+  fi
+}
+
+[ $# -gt 0 ] || set -- all
+status=0
+for step in "$@"; do
+  case "$step" in
+    setup) setup ;;
+    test) gpu_test ;;
+    stills) stills ;;
+    speed) speed ;;
+    film) film ;;
+    all) setup && gpu_test && stills && speed ;;
+    *) echo "usage: bash tools/kaggle/run.sh [setup|test|stills|speed|film|all ...]"; exit 2 ;;
+  esac
+  status=$?
+  [ $status -eq 0 ] || break
+done
+say "finished '$*'. Files are in $WORK: report.txt, stills.zip, film.mp4, out/"
 exit $status
