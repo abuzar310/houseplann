@@ -52,6 +52,10 @@ c483216 (pillows, corner teak unit, wardrobe grain).
 
 ## 4. How to run it on a laptop with a graphics card
 
+**No laptop with a graphics card (2 Dec 2026):** the free Colab GPU could not be had, so `tools/kaggle/run.sh` renders
+on Kaggle's free GPUs (two T4s, about 30 hours a week). Steps for the owner: `tools/kaggle/README.md`. It does steps
+1–5 below by itself and also times film frames.
+
 1. Install **Blender 5.2 LTS** from blender.org. Add shapely to Blender's own Python:
    `"<Blender folder>/5.2/python/bin/python" -m pip install shapely`.
    (Or use Python 3.13 with `pip install bpy==5.2.5 shapely`, which is what the cloud used.)

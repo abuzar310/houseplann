@@ -4,3 +4,4 @@ dist
 *.local
 __pycache__/
 .cache/
+kaggle-out/
