@@ -1422,13 +1422,10 @@ def stair(b, plan, y0, M):
             f = i / posts
             z, y = za + (zb - za) * f, ya + (yb - ya) * f
             b.box(x - 0.035, y, z - 0.035, x + 0.035, y + 3, z + 0.035, M.steel)
-        # the handrail as short boxes along the slope
-        steps = 12
-        for i in range(steps):
-            f0, f1 = i / steps, (i + 1) / steps
-            zz0, zz1 = za + (zb - za) * f0, za + (zb - za) * f1
-            yy = ya + (yb - ya) * (f0 + f1) / 2 + 3
-            b.box(x - 0.05, yy - 0.05, min(zz0, zz1), x + 0.05, yy + 0.05, max(zz0, zz1), M.steel)
+        # the handrail: one bar along the slope, 3 ft above the nosings (a level box, sheared in height)
+        slope = (yb - ya) / (zb - za)
+        b.box(x - 0.05, -0.05, min(za, zb), x + 0.05, 0.05, max(za, zb), M.steel,
+              xf=lambda p, za=za, ya=ya, slope=slope: (p[0], ya + 3 + p[1] + (p[2] - za) * slope, p[2]))
 
 
 def stair_room(b, plan, M):

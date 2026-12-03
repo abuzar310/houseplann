@@ -1,7 +1,7 @@
 """Export the styled Blender scene as the website's walkable model, with its light baked in.
 
   blender -b --factory-startup --python-exit-code 1 -P tools/blender/export_web.py -- --extra DIR --out DIR \
-      [--size 2048] [--samples 96] [--quick] [--hour 8.0] [--no-bake]
+      [--furniture furniture.glb] [--size 2048] [--samples 192] [--quick] [--hour 8.0] [--no-bake]
 
 The website cannot trace light as Cycles does, so the light is worked out here once and stored:
   - big, flat things (walls, floors, ceilings, the site, plain furniture) get a second set of UVs and a lightmap
@@ -11,15 +11,21 @@ The website cannot trace light as Cycles does, so the light is worked out here o
     What is stored is the sky, the lamps and all bounced light (the sun's bounce included).
 Models placed many times (trees, shrubs, planter flowers) stay shared and get a simple shade per vertex instead.
 
-Written to OUT: house.glb (geometry, simple materials, textures), lm_<group>.npy (light, linear, float16) and
-bake.json (sun, sky, ranges). tools/blender/pack_web.py turns those into the files the website loads.
+The film styled only the rooms it showed. --furniture brings in the website's own furniture for the others
+(tools/web_furniture.cjs makes the file), and every indoor room without a lamp gets a plain ceiling light.
+
+Written to OUT: house.glb (geometry, simple materials, textures), lm_<group>.npy (light, linear, float16, with a
+fourth channel that marks the texels a lit surface uses) and bake.json (sun, sky, ranges, a light-meter reading
+per room). tools/blender/pack_web.py turns those into the files the website loads.
 """
 import argparse
 import ctypes
+import hashlib
 import json
 import math
 import os
 import random
+import shutil
 import sys
 import time
 import types
@@ -35,6 +41,7 @@ import build_scene as bs  # noqa: E402
 import numpy as np  # noqa: E402
 sys.argv = _argv
 from mathutils import Matrix, Vector  # noqa: E402
+from mathutils.bvhtree import BVHTree  # noqa: E402
 
 VC_RANGE = 16.0          # per-vertex light is stored as light / VC_RANGE, clipped to 0..1
 DENSE = 1000.0           # triangles per square metre: above this an object stores its light per vertex
@@ -207,9 +214,11 @@ def import_web_furniture(path, M):
     vl = bpy.context.view_layer
     vl.active_layer_collection = vl.layer_collection.children["house"].children["styling"]
     before = set(bpy.data.objects)
-    bpy.ops.import_scene.gltf(filepath=str(path))
+    bpy.ops.import_scene.gltf(filepath=str(path), merge_vertices=True)
     vl.update()
     new = [o for o in bpy.data.objects if o not in before]
+    for o in new:
+        o["web"] = 1
     # imported axes: (north, -east, up) in feet -> Blender metres (east, north, up)
     T = Matrix(((0, -bs.FT, 0, 0), (bs.FT, 0, 0, 0), (0, 0, bs.FT, 0), (0, 0, 0, 1)))
     for o in new:
@@ -340,9 +349,12 @@ def make_groups(placed):
             k = "lm_b"
         elif n / a >= DENSE:
             k = "vc"
-            if n > 1500 and not any(is_cards(x) for x in names):
-                # cushions and pillows are subdivided far finer than a browser needs
-                ob.data = collapse(me, 0.45)
+            web = bool(ob.get("web"))
+            if n > (3000 if web else 1500) and not any(is_cards(x) for x in names):
+                # cushions and pillows are subdivided far finer than a browser needs; some of the website's own
+                # models (a fan, a pot of soil) even more so
+                ratio = min(0.6, max(0.2, 3500.0 * a / n)) if web else 0.45
+                ob.data = collapse(me, ratio)
                 bpy.data.meshes.remove(me)
                 me = ob.data
         elif coll == "surroundings":
@@ -362,6 +374,78 @@ def make_groups(placed):
     say(f"shared models: {len(shared)} objects, {len({o.data for o in shared})} meshes, "
         f"{sum(tris(o.data) for o in shared)} triangles drawn")
     return out, shared
+
+
+# ------------------------------------------------------------------------------------------------ hidden faces
+SEE_THROUGH = ("glass", "water", "sheer", "tint")
+
+
+def drop_hidden_faces(groups):
+    """Faces buried in another solid (a wall's foot on the slab, the ends of boxes that touch, a cabinet's back
+    against the wall) get no light and are never seen. Without them the lightmap has more room, and no black
+    piece sits next to a lit one. A face goes only if, from many points on it, every ray into the open hits the
+    inside of something."""
+    solid, polys = [], []
+    for k in ("lm_a", "lm_b", "lm_c", "lm_d", "vc"):
+        ob = groups.get(k)
+        if not ob:
+            continue
+        me = ob.data
+        clear = {i for i, sl in enumerate(ob.material_slots)
+                 if sl.material and (sl.material.name.split(".")[0] in SEE_THROUGH or is_lamp_material(sl.material))}
+        base = len(solid)
+        solid.extend(v.co.copy() for v in me.vertices)          # the groups sit at the origin (see join)
+        polys.extend([base + i for i in p.vertices] for p in me.polygons if p.material_index not in clear)
+    tree = BVHTree.FromPolygons(solid, polys, all_triangles=False, epsilon=0.0)
+    rnd = random.Random(5)
+    tilt = math.radians(75)
+    for k in ("lm_a", "lm_b", "lm_c", "lm_d"):
+        ob = groups.get(k)
+        if not ob:
+            continue
+        me = ob.data
+        bm = bmesh.new()
+        bm.from_mesh(me)
+        bm.faces.ensure_lookup_table()
+        kill = []
+        area0 = sum(f.calc_area() for f in bm.faces)
+        for f in bm.faces:
+            n = f.normal
+            if n.length < 0.5:
+                continue
+            t1 = n.orthogonal().normalized()
+            t2 = n.cross(t1)
+            dirs = [n] + [(n * math.cos(tilt) + (t1 * math.cos(a) + t2 * math.sin(a)) * math.sin(tilt)).normalized()
+                          for a in (0.4, 0.4 + math.pi / 2, 0.4 + math.pi, 0.4 + 1.5 * math.pi)]
+            c = f.calc_center_median()
+            pts = [c] + [c + (v.co - c) * 0.9 for v in f.verts]
+            for _ in range(min(60, int(f.calc_area() / 0.04))):       # big faces: a point every 20 cm or so
+                w = [rnd.random() for _ in f.verts]
+                tot = sum(w)
+                pts.append(sum((v.co * (x / tot) for v, x in zip(f.verts, w)), Vector()))
+            hidden = True
+            for p in pts:
+                o = p + n * 0.0003
+                for d in dirs:
+                    loc, hn, idx, dist = tree.ray_cast(o, d)
+                    if loc is None or hn.dot(d) <= 1e-6:
+                        hidden = False
+                        break
+                if not hidden:
+                    break
+            if hidden:
+                kill.append(f)
+        gone = sum(f.calc_area() for f in kill)
+        n_kill = len(kill)
+        if kill:
+            bmesh.ops.delete(bm, geom=kill, context="FACES")
+            loose = [v for v in bm.verts if not v.link_faces]
+            if loose:
+                bmesh.ops.delete(bm, geom=loose, context="VERTS")
+            bm.to_mesh(me)
+            me.update()
+        bm.free()
+        say(f"hidden faces {k}: {n_kill} removed, {100 * gone / max(area0, 1e-9):.0f} % of its area")
 
 
 # ------------------------------------------------------------------------------------------------ lightmap UVs
@@ -390,7 +474,7 @@ def uv_islands(me, layer):
     return n
 
 
-def lightmap_uv(ob, size, margin_px=3, weld=False):
+def lightmap_uv(ob, size, margin_px=3, weld=False, quiet=False):
     me = ob.data
     if weld:
         # boxes that touch become one surface, so a wall is one piece of the lightmap and not twenty
@@ -399,6 +483,8 @@ def lightmap_uv(ob, size, margin_px=3, weld=False):
         bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=0.0005)
         bm.to_mesh(me)
         bm.free()
+    if "lm" in me.uv_layers:
+        me.uv_layers.remove(me.uv_layers["lm"])
     me.uv_layers.new(name="lm", do_init=False)
     me.uv_layers.active = me.uv_layers["lm"]
     bpy.context.scene.tool_settings.use_uv_select_sync = True
@@ -440,8 +526,9 @@ def lightmap_uv(ob, size, margin_px=3, weld=False):
     a, b, c = (uv[lt.reshape(-1, 3)[:, i]] for i in range(3))
     uva = np.abs((b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])).sum() / 2
     real = area_of(ob)
-    say(f"lightmap UVs {ob.name}: {uv_islands(me, 'lm')} pieces, {uva * 100:.0f} % of the square used, "
-        f"{100 * math.sqrt(real / max(uva, 1e-9)) / size:.1f} cm per texel at {size} px")
+    if not quiet:
+        say(f"lightmap UVs {ob.name}: {uv_islands(me, 'lm')} pieces, {uva * 100:.0f} % of the square used, "
+            f"{100 * math.sqrt(real / max(uva, 1e-9)) / size:.1f} cm per texel at {size} px")
     me.uv_layers.active = me.uv_layers["UVMap"]
     me.uv_layers["UVMap"].active_render = True
 
@@ -492,6 +579,38 @@ def denoise(light):
     return np.maximum(out, 0)
 
 
+def spread(light, valid, rounds):
+    """texels outside `valid` take the average of their valid neighbours, a ring per round; the rest become black"""
+    out = np.where(valid[..., None], light, 0.0).astype(np.float32)
+    have = valid.copy()
+    for _ in range(rounds):
+        if have.all():
+            break
+        acc = np.zeros_like(out)
+        n = np.zeros(have.shape, dtype=np.float32)
+        for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1)):
+            ok = np.roll(have, (dy, dx), axis=(0, 1))
+            acc += np.roll(out, (dy, dx), axis=(0, 1)) * ok[..., None]
+            n += ok
+        got = ~have & (n > 0)
+        out[got] = acc[got] / n[got][:, None]
+        have |= got
+    return out
+
+
+def signature(me, uv=None):
+    """a short code for a mesh's shape (and one UV layout): the same code means an earlier bake still fits"""
+    h = hashlib.sha1()
+    co = np.zeros(len(me.vertices) * 3, dtype=np.float32)
+    me.vertices.foreach_get("co", co)
+    h.update(np.round(co, 4).tobytes())
+    if uv:
+        a = np.zeros(len(me.loops) * 2, dtype=np.float32)
+        me.uv_layers[uv].data.foreach_get("uv", a)
+        h.update(np.round(a, 5).tobytes())
+    return h.hexdigest()[:16]
+
+
 def select_only(ob):
     for o in bpy.context.view_layer.objects:
         o.select_set(False)
@@ -513,9 +632,9 @@ def bake_pass(ob, passes, target, samples, **kw):
     return time.time() - t
 
 
-def bake_lightmap(ob, sun, size, samples, out, clean=True):
-    """sky + lamps + all bounced light, without the sun's direct light, as a float picture (linear)"""
-    img = bpy.data.images.new("bake " + ob.name, size, size, alpha=False, float_buffer=True)
+def bake_target(ob, size):
+    """a float picture with alpha (the bake sets alpha on the texels a surface covers), selected in every material"""
+    img = bpy.data.images.new("bake " + ob.name, size, size, alpha=True, float_buffer=True)
     img.colorspace_settings.name = "Non-Color"
     for slot in ob.material_slots:
         nt = slot.material.node_tree
@@ -526,27 +645,127 @@ def bake_lightmap(ob, sun, size, samples, out, clean=True):
             n.select = False
         node.select = True
         nt.nodes.active = node
+    return img
+
+
+def drop_unlit_faces(ob, size, weld, samples=16):
+    """A first, rough bake at the final size, with every light on. A face on which not one texel gets any light
+    is enclosed: the slab under the floor finish, the foot of a wall, the insides of boxes that touch. Such
+    faces took almost half of the ground floor's lightmap. They are removed before the real layout is made.
+    Faces too thin to cover a few texels are kept: for them the rough bake says nothing."""
+    lightmap_uv(ob, size, weld=weld, quiet=True)
+    me = ob.data
+    img = bake_target(ob, size)
+    t = bake_pass(ob, {"DIRECT", "INDIRECT"}, "IMAGE_TEXTURES", samples, uv_layer="lm", margin=0)
     px = np.zeros(size * size * 4, dtype=np.float32)
-    kw = dict(uv_layer="lm", margin=4, margin_type="EXTEND")
+    img.pixels.foreach_get(px)
+    bpy.data.images.remove(img)
+    px = px.reshape(size, size, 4)                    # row 0 is v = 0
+    covered = px[..., 3] > 0.5
+    lit = covered & (px[..., :3].sum(axis=2) > 1e-6)
+    near = lit.copy()                                 # a texel beside a lit one counts: err toward keeping
+    for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1)):
+        near |= np.roll(lit, (dy, dx), axis=(0, 1))
+    uv = np.zeros(len(me.loops) * 2, dtype=np.float64)
+    me.uv_layers["lm"].data.foreach_get("uv", uv)
+    uv = uv.reshape(-1, 2) * size - 0.5               # texel centres sit at whole numbers
+    me.calc_loop_triangles()
+    n_tri = len(me.loop_triangles)
+    loops = np.zeros(n_tri * 3, dtype=np.int32)
+    me.loop_triangles.foreach_get("loops", loops)
+    poly = np.zeros(n_tri, dtype=np.int32)
+    me.loop_triangles.foreach_get("polygon_index", poly)
+    tri = uv[loops.reshape(-1, 3)]
+    count = np.zeros(len(me.polygons), dtype=np.int64)       # texels the rough bake covered on this face
+    any_lit = np.zeros(len(me.polygons), dtype=bool)
+    for i in range(n_tri):
+        f = poly[i]
+        if any_lit[f]:
+            continue
+        a, b, c = tri[i]
+        x0, x1 = max(0, int(math.floor(min(a[0], b[0], c[0])))), min(size - 1, int(math.ceil(max(a[0], b[0], c[0]))))
+        y0, y1 = max(0, int(math.floor(min(a[1], b[1], c[1])))), min(size - 1, int(math.ceil(max(a[1], b[1], c[1]))))
+        if x1 < x0 or y1 < y0:
+            continue
+        ys, xs = np.mgrid[y0:y1 + 1, x0:x1 + 1]
+        area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+        if abs(area) < 1e-9:
+            continue
+        sgn = 1.0 if area > 0 else -1.0
+        e0 = ((b[0] - a[0]) * (ys - a[1]) - (b[1] - a[1]) * (xs - a[0])) * sgn
+        e1 = ((c[0] - b[0]) * (ys - b[1]) - (c[1] - b[1]) * (xs - b[0])) * sgn
+        e2 = ((a[0] - c[0]) * (ys - c[1]) - (a[1] - c[1]) * (xs - c[0])) * sgn
+        inside = (e0 >= 0) & (e1 >= 0) & (e2 >= 0)
+        count[f] += int((inside & covered[y0:y1 + 1, x0:x1 + 1]).sum())
+        if (inside & near[y0:y1 + 1, x0:x1 + 1]).any():
+            any_lit[f] = True
+    dead = (count >= 6) & ~any_lit
+    area0 = area_of(ob)
+    if dead.any():
+        bm = bmesh.new()
+        bm.from_mesh(me)
+        bm.faces.ensure_lookup_table()
+        kill = [bm.faces[int(i)] for i in np.nonzero(dead)[0]]
+        bmesh.ops.delete(bm, geom=kill, context="FACES")
+        loose = [v for v in bm.verts if not v.link_faces]
+        if loose:
+            bmesh.ops.delete(bm, geom=loose, context="VERTS")
+        bm.to_mesh(me)
+        me.update()
+        bm.free()
+    say(f"unlit faces {ob.name}: {int(dead.sum())} of {len(dead)} removed, {100 * (1 - area_of(ob) / max(area0, 1e-9)):.0f} % "
+        f"of its area (rough bake {t:.0f} s)")
+
+
+def bake_lightmap(ob, sun, size, samples, out, clean=True, reuse=None):
+    """sky + lamps + all bounced light, without the sun's direct light, as a float picture (linear)"""
+    sig = signature(ob.data, "lm")
+    img = bake_target(ob, size)
+    px = np.zeros(size * size * 4, dtype=np.float32)
+    kw = dict(uv_layer="lm", margin=0)
+    old = reuse[1].get("lightmaps", {}).get(ob.name, {}) if reuse else {}
+    if old.get("size") == size and (reuse[0] / f"{ob.name}.npy").exists():
+        same = old.get("sig") == sig
+        if not same and "sig" not in old:
+            # a bake from before the codes were kept: the layout is the same if the texels it lit are all
+            # texels this layout uses (one quick sample shows which those are)
+            bake_pass(ob, {"DIRECT"}, "IMAGE_TEXTURES", 1, **kw)
+            img.pixels.foreach_get(px)
+            now = (px.reshape(size, size, 4)[..., 3] > 0.5)[::-1]
+            was = np.load(reuse[0] / f"{ob.name}.npy")[..., 3] > 0.5
+            same = was.sum() > 0.3 * now.sum() and (was & now).sum() >= 0.9995 * was.sum()
+        if same:
+            if reuse[0] != out:
+                shutil.copyfile(reuse[0] / f"{ob.name}.npy", out / f"{ob.name}.npy")
+            bpy.data.images.remove(img)
+            say(f"{ob.name}: unchanged since the earlier bake, its light is used again")
+            return old["percentiles"], sig
     t1 = bake_pass(ob, {"INDIRECT"}, "IMAGE_TEXTURES", samples, **kw)
     img.pixels.foreach_get(px)
     light = px.reshape(size, size, 4)[..., :3].copy()
+    used = px.reshape(size, size, 4)[..., 3] > 0.5          # the texels a surface covers
     sun.hide_render = True
     t2 = bake_pass(ob, {"DIRECT"}, "IMAGE_TEXTURES", max(16, samples // 2), **kw)
     sun.hide_render = False
     img.pixels.foreach_get(px)
     light += px.reshape(size, size, 4)[..., :3]
-    light = light[::-1]                      # top row first, as picture files are
+    light, used = light[::-1], used[::-1]    # top row first, as picture files are
+    # A texel with no light at all is inside a solid (where a wall meets another): it takes its lit neighbours'
+    # value, like the gaps between the pieces. Then the denoiser, which smears a little across the gaps; so the
+    # gaps are filled once more from the cleaned pieces.
+    valid = used & (light.sum(axis=2) > 1e-5)
+    light = spread(light, valid, 8)
     if clean:
-        light = denoise(light)
-    np.save(out / f"{ob.name}.npy", light.astype(np.float16))
+        light = spread(denoise(light), valid, 8)
+    np.save(out / f"{ob.name}.npy", np.dstack([light, valid.astype(np.float32)]).astype(np.float16))
     bpy.data.images.remove(img)
     lum = light.mean(axis=2)
-    lit = lum[lum > 1e-5]
+    lit = lum[valid]
     pct = np.percentile(lit, [50, 90, 99, 99.9]) if lit.size else [0, 0, 0, 0]
-    say(f"baked {ob.name} {size}px: bounce {t1:.0f} s, sky and lamps {t2:.0f} s; light median {pct[0]:.2f}, "
-        f"90 % {pct[1]:.2f}, 99 % {pct[2]:.2f}, 99.9 % {pct[3]:.2f}")
-    return [float(v) for v in pct]
+    say(f"baked {ob.name} {size}px: bounce {t1:.0f} s, sky and lamps {t2:.0f} s; {100 * used.mean():.0f} % of the "
+        f"texels used, {100 * (used & ~valid).sum() / max(used.sum(), 1):.1f} % of those unlit; light median "
+        f"{pct[0]:.2f}, 90 % {pct[1]:.2f}, 99 % {pct[2]:.2f}, 99.9 % {pct[3]:.2f}")
+    return [float(v) for v in pct], sig
 
 
 def bake_vertices(ob, sun, samples):
@@ -606,6 +825,55 @@ def probe(sun):
     sky = buf.reshape(4, 4)[:, :3].mean(axis=0)
     bpy.data.objects.remove(ob)
     return sky, both - sky
+
+
+def room_probes(plan, samples):
+    """A small white ball at eye height at a few spots in every room, lit by everything (the sun too): what a
+    camera's light meter would read there. The website sets its exposure and white balance from it.
+    Returns {floor: [[r, g, b] per room, in the plan's order]}."""
+    bm = bmesh.new()
+    spots = []          # (floor, room index)
+    for k in ("gf", "ff"):
+        y0 = plan["levels"][k]
+        for i, r in enumerate(plan["floors"][k]["rooms"]):
+            xs, zs = [p[0] for p in r["poly"]], [p[1] for p in r["poly"]]
+            cx, cz = r["label"]
+            if not bs.point_in_poly(cx, cz, r["poly"]):
+                cx, cz = sum(xs) / len(xs), sum(zs) / len(zs)
+            pts = [(cx, cz)]
+            for qx, qz in ((min(xs), min(zs)), (min(xs), max(zs)), (max(xs), min(zs)), (max(xs), max(zs))):
+                x, z = cx + (qx - cx) * 0.5, cz + (qz - cz) * 0.5
+                if bs.point_in_poly(x, z, r["poly"]):
+                    pts.append((x, z))
+            for x, z in pts:
+                made = bmesh.ops.create_icosphere(bm, subdivisions=2, radius=0.07,
+                                                  matrix=Matrix.Translation(bs.V(x, y0 + 5.0, z)))
+                spots.append((k, i, len(made["verts"])))
+    me = bpy.data.meshes.new("probes")
+    bm.to_mesh(me)
+    bm.free()
+    ob = bpy.data.objects.new("probes", me)
+    bpy.context.scene.collection.objects.link(ob)
+    m = bpy.data.materials.new("probe white")
+    m.use_nodes = True
+    me.materials.append(m)
+    attr = me.color_attributes.new("Col", "FLOAT_COLOR", "POINT")
+    me.color_attributes.active_color = attr
+    bake_pass(ob, {"DIRECT", "INDIRECT"}, "VERTEX_COLORS", samples)
+    buf = np.zeros(len(me.vertices) * 4, dtype=np.float32)
+    me.color_attributes["Col"].data.foreach_get("color", buf)
+    light = buf.reshape(-1, 4)[:, :3]
+    out = {k: [None] * len(plan["floors"][k]["rooms"]) for k in ("gf", "ff")}
+    per = {}
+    at = 0
+    for k, i, n in spots:
+        per.setdefault((k, i), []).append(light[at:at + n].mean(axis=0))
+        at += n
+    for (k, i), vals in per.items():
+        vals.sort(key=lambda v: float(v.sum()))
+        out[k][i] = [round(float(x), 4) for x in vals[len(vals) // 2]]       # the middle one: not the spot in a sunbeam
+    bpy.data.objects.remove(ob)
+    return out
 
 
 def shade_shared(shared, sky):
@@ -678,6 +946,7 @@ def small_copy(img, limit, tiles):
 
 
 CACHE = {}
+OBJECT_TILES = {"hedge": 0.6}       # object-space patterns fine enough to repeat: the side of one square, metres
 
 
 def bake_tile(mat, pu, pv, res, tiles, uv_metres=True):
@@ -713,9 +982,18 @@ def bake_tile(mat, pu, pv, res, tiles, uv_metres=True):
 
 
 def mean_colour(img):
+    """the average of a picture's pixels, as they are stored"""
     px = np.zeros(img.size[0] * img.size[1] * 4, dtype=np.float32)
     img.pixels.foreach_get(px)
     return px.reshape(-1, 4)[:, :3].mean(axis=0)
+
+
+def mean_linear(img):
+    """the average colour of an sRGB picture, as a linear colour (what a material's base colour is)"""
+    px = np.zeros(img.size[0] * img.size[1] * 4, dtype=np.float32)
+    img.pixels.foreach_get(px)
+    c = px.reshape(-1, 4)[:, :3]
+    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4).mean(axis=0)
 
 
 def simple_material(mat, tiles, notes):
@@ -815,11 +1093,22 @@ def simple_material(mat, tiles, notes):
             notes[name] = "cutout"
         return new
     uses_uv = coord is None or coord.outputs["UV"].is_linked
+    if not uses_uv and name in OBJECT_TILES:
+        # a fine pattern in object space (hedge leaves): one square of it, repeated over the UVs (in metres)
+        side = OBJECT_TILES[name]
+        tex.image = bake_tile(mat, side, side, 512, tiles)
+        tc = nt.nodes.new("ShaderNodeTexCoord")
+        mp = nt.nodes.new("ShaderNodeMapping")
+        mp.inputs["Scale"].default_value = (1.0 / side, 1.0 / side, 1.0)
+        L(tc.outputs["UV"], mp.inputs["Vector"])
+        L(mp.outputs[0], tex.inputs["Vector"])
+        L(tex.outputs["Color"], b.inputs["Base Color"])
+        return new
     if not uses_uv:
-        # a pattern in object space (quartz veins, hedge leaves): its average colour
+        # a large pattern in object space (quartz veins): its average colour
         img = bake_tile(mat, 1.0, 1.0, 64, tiles)
         nt.nodes.remove(tex)
-        flat(mean_colour(img), rough, metal)
+        flat(mean_linear(img), rough, metal)
         bpy.data.images.remove(img)
         return new
     rot = sum(n.inputs["Rotation"].default_value[2] for n in maps)
@@ -907,12 +1196,16 @@ def main(argv):
     ap.add_argument("--out", required=True)
     ap.add_argument("--hour", type=float, default=8.0, help="solar time of the baked daylight (30 January)")
     ap.add_argument("--size", type=int, default=2048, help="lightmap size in pixels")
-    ap.add_argument("--samples", type=int, default=96)
+    ap.add_argument("--samples", type=int, default=192)
     ap.add_argument("--quick", action="store_true", help="512 px lightmaps, 8 samples: a fast check of every step")
     ap.add_argument("--no-bake", action="store_true", help="geometry and materials only")
     ap.add_argument("--device", default=None)
     ap.add_argument("--furniture", default="", help="furniture.glb from tools/web_furniture.cjs, for the other rooms")
     ap.add_argument("--groups", default="", help="testing: bake only these lightmaps (e.g. lm_a,lm_d), nothing else")
+    ap.add_argument("--drop-unlit", default="lm_a,lm_b,lm_c,lm_d", help="groups whose enclosed faces are found with "
+                    "a rough bake and removed (an empty value: none)")
+    ap.add_argument("--reuse", default="", help="an earlier OUT folder: groups whose shape and lightmap layout are "
+                    "unchanged take their light from it. For a small change that barely alters the light elsewhere")
     ap.add_argument("--no-denoise", action="store_true")
     ap.add_argument("--blend", default="", help="also save the prepared scene as a .blend file")
     args = ap.parse_args(argv)
@@ -930,13 +1223,18 @@ def main(argv):
     sun = bs.setup_world_and_sun(sc.collection, args.hour, 30, None, 1.0)
     bs.render_settings((64, 64), args.samples, 0.0, device=args.device)
     sc.cycles.use_guiding = False
-    sc.cycles.adaptive_threshold = 0.01
+    sc.cycles.use_adaptive_sampling = False     # it stops early in dim rooms, exactly where the grain shows
     sc.cycles.use_denoising = False      # Cycles ignores it when baking; see denoise()
     d, alt, az = bs.sun_direction(args.hour, 30)
 
     placed = realise_instances()
     groups, shared = make_groups(placed)
+    drop_hidden_faces(groups)
     sizes = {"lm_a": args.size, "lm_b": args.size, "lm_c": args.size // 2, "lm_d": args.size}
+    if not args.no_bake:
+        for k in args.drop_unlit.split(","):
+            if k in groups and k in sizes:
+                drop_unlit_faces(groups[k], sizes[k], weld=k != "lm_d", samples=8 if args.quick else 16)
     for k, size in sizes.items():
         if k in groups:
             lightmap_uv(groups[k], size, weld=k != "lm_d")
@@ -950,16 +1248,30 @@ def main(argv):
         info["sun"]["normal_irradiance"] = [float(v) * math.pi / max(math.sin(alt), 1e-3) for v in sunlight]
         say(f"open sky on a level card {np.round(sky, 2)}, sun {np.round(sunlight, 2)}")
         only = [g for g in args.groups.split(",") if g]
+        reuse = None
+        if args.reuse and (Path(args.reuse) / "bake.json").exists():
+            reuse = (Path(args.reuse).resolve(), json.loads((Path(args.reuse) / "bake.json").read_text()))
         for k, size in sizes.items():
             if k in groups and (not only or k in only):
-                pct = bake_lightmap(groups[k], sun, size, args.samples, out, clean=not args.no_denoise)
-                info["lightmaps"][k] = dict(size=size, percentiles=pct)
+                pct, sig = bake_lightmap(groups[k], sun, size, args.samples, out, clean=not args.no_denoise, reuse=reuse)
+                info["lightmaps"][k] = dict(size=size, percentiles=pct, sig=sig)
         if only:
             say("test run: lightmaps only")
             return
         if "vc" in groups:
-            set_vertex_light(groups["vc"].data, bake_vertices(groups["vc"], sun, max(64, args.samples * 2)))
+            sig = signature(groups["vc"].data)
+            if reuse and reuse[1].get("vc_sig") == sig and (reuse[0] / "vc.npy").exists():
+                light = np.load(reuse[0] / "vc.npy").astype(np.float32)
+                say("vc: unchanged since the earlier bake, its light is used again")
+            else:
+                light = bake_vertices(groups["vc"], sun, max(64, args.samples * 2))
+            np.save(out / "vc.npy", light.astype(np.float16))
+            info["vc_sig"] = sig
+            set_vertex_light(groups["vc"].data, light)
         shade_shared(shared, sky)
+        info["rooms"] = room_probes(plan, max(32, args.samples))
+        say("light meter: " + ", ".join(f"{plan['floors'][k]['rooms'][i]['name']} {sum(v) / 3:.2f}"
+                                        for k in ("gf", "ff") for i, v in enumerate(info["rooms"][k]) if v))
     for k in ("lm_a", "lm_b", "lm_c", "lm_d", "clear", "lamps"):
         if k in groups:
             for a in list(groups[k].data.color_attributes):

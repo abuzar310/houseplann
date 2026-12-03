@@ -109,6 +109,24 @@ renderer.localClippingEnabled = false;
 for (const m of [M.plaster, M.paint, M.paintWarm, M.stone, M.teak, M.teakClad, M.bathWall, M.coping, M.ceiling, M.white, M.frame])
   m.side = THREE.DoubleSide;
 
+// On a phone the simple model's pictures and shadow map are freed while the detailed model shows (two full sets
+// can be more than a phone's graphics memory holds); three.js loads them again when the simple model is next drawn.
+let simpleFreed = false;
+function freeSimple() {
+  const seen = new Set();
+  for (const part of [root, env.surroundings]) {
+    part.traverse((o) => {
+      for (const m of [].concat(o.material || [])) {
+        for (const key of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'alphaMap', 'emissiveMap']) {
+          const t = m[key];
+          if (t && !seen.has(t)) { seen.add(t); t.dispose(); }
+        }
+      }
+    });
+  }
+  if (env.sun.shadow.map) { env.sun.shadow.map.dispose(); env.sun.shadow.map = null; }
+}
+
 function apply() {
   const f = state.floor;
   const cutY = f === 'gf' ? plan.levels.gf + 7.8 : f === 'ff' ? plan.levels.ff + 7.8 : null;
@@ -136,6 +154,8 @@ function apply() {
   env.surroundings.visible = !detailed;
   env.sun.visible = !detailed;
   if (detailed) { baked.show(true); baked.update(0, camera, true); }
+  if (detailed && coarse && !simpleFreed) freeSimple();
+  simpleFreed = detailed;
   wload.hidden = !(walking && !state.night && baked.status === 'loading');
 }
 

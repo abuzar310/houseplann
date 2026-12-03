@@ -7,13 +7,18 @@ titles layer and music).
 **Status:** paused by the owner on 30 Nov 2026. The cloud machine had no graphics card, so a full-quality film would
 have taken weeks. The film will be made later on a laptop with a GPU.
 
+**Since then (2-3 Dec 2026):** a first-cut film was rendered on the processor (section 4), and the owner changed
+direction: instead of waiting for film renders, **walk through the house on the website with the film's look**.
+That is built (section 8) on the branch `claude/beautiful-hopper-jg2dsk` and waits for the owner's OK to go live.
+
 ## 1. Branches and the live site
 
 | Branch | What | State |
 |---|---|---|
 | `main` | The interactive 3D model, live at **houseplann.vercel.app** (Vercel deploys `main`) | Unchanged since 378b2dc. Push to `main` only with the owner's OK. |
 | `film` | `?film` mode in the web app (fixed shots, deterministic seek), `tools/film_capture.cjs`, titles layer `tools/film/titles.html` + `tools/film_titles.cjs`, music `tools/film_music.py` | Its storyboard was **rejected** (see 2) |
-| `blender` | The house rebuilt in Blender (Cycles), restyled, plus this handoff, the design brief and the test renders | **Continue here** |
+| `blender` | The house rebuilt in Blender (Cycles), restyled, plus this handoff, the design brief and the test renders | Merged into the branch below |
+| `claude/beautiful-hopper-jg2dsk` | Everything in `blender`, plus the first-cut film tools, the new Walk controls and the detailed Walk model with baked light | **Continue here.** Every push gets a Vercel preview address. |
 
 ## 2. What the owner said and decided (in order)
 
@@ -34,7 +39,11 @@ have taken weeks. The film will be made later on a laptop with a GPU.
    - **Light:** warm 2700–3000 K, in layers (pendants, lamps, coves).
 5. **Film stopped** (30 Nov): too slow on the cloud CPU. Restart on a GPU laptop.
 6. **Website**: the owner asked to put the new look into the live 3D model, then paused it so everything could be
-   saved first. It is **not started**; the plan is in step 4 of section 6.
+   saved first.
+7. **Walk instead of film** (3 Dec): "the rendering in Blender for videos takes time and GPU, or a proper 3D model
+   of website, a walk through WASD where I can see by walking", and "need to improve the UX/UI of walk". Both are
+   done on the work branch: the Walk controls (tap the floor, the map, two-finger touch) and the detailed model
+   (section 8).
 
 ## 3. What exists (renders in `docs/film/media/`)
 
@@ -137,14 +146,11 @@ the longer end. The scene used about 2 GB of memory on the CPU, so it should fit
      repo.
    - **Sound:** -14 LUFS.
    - **Delivery:** the film goes to the owner as a file, not into this public repo.
-4. **Website (paused)**: bring the new look to the live model:
-   - export the styled rooms from Blender as GLB, in plan feet, with the material names kept;
-   - rebuild those materials in three.js by name;
-   - shrink the files for phones (gltf-transform, meshopt, WebP textures);
-   - swap them in for those rooms in `src/furniture.js`;
-   - paint the walls beige and the ceilings warm white, with the sage accents, in `src/materials.js`;
-   - check screenshots on a phone-sized and a laptop-sized screen;
-   - deploy by merging to `main` only after the owner says yes.
+4. **Website**: the new look is in Walk (section 8). Still to do there:
+   - the owner tries the preview on a real phone (speed and loading were only checked in a software browser);
+   - merge to `main` only after the owner says yes;
+   - style the other rooms in Blender (step 2): the website then gets them by baking again;
+   - a night bake, and the detailed model in the 3D view (it needs the walls cut for the floor views).
 
 ## 7. Rules that stay
 
@@ -156,3 +162,50 @@ the longer end. The scene used about 2 GB of memory on the CPU, so it should fit
   in `DESIGN_NOTES` at the end of `build_scene.py`. Room sizes and levels come only from `public/plan.json`.
 - All models and textures are Poly Haven CC0 (`public/assets/CREDITS.md`, `tools/blender/fetch_assets.py`). The
   teak texture comes from Abuzar Industries' own yard footage.
+
+
+## 8. The detailed model in Walk (3 Dec 2026)
+
+Walk mode by day shows the Blender scene itself, with Cycles' light stored in it. `README.md` has the summary and
+the commands; this is what a person continuing the work needs to know.
+
+**Files**
+- `tools/web_furniture.cjs`: exports the website's own furniture for the rooms the Blender scene leaves empty
+  (bedrooms 2 and 3, bathrooms, lounge, gym, balcony). Pieces made of the app's materials carry the material's key
+  (`M:teak`), and Blender swaps in its own material of that key.
+- `tools/blender/export_web.py`: builds the scene, imports that furniture, adds a ceiling light to every indoor
+  room without a lamp, then bakes and writes `house.glb`, one `.npy` light picture per group and `bake.json`.
+- `tools/blender/pack_web.py`: turns those into `public/assets/baked/` (WebP lightmaps, a smaller `house.glb`).
+- `src/baked.js`: loads it when Walk is first opened and draws it.
+
+**How the export sorts the scene**
+| Group | What | Light |
+|---|---|---|
+| `lm_a` | ground-floor structure and built-ins | lightmap 2048 px, about 2.7 cm a texel |
+| `lm_b` | first-floor structure and roof | lightmap 2048 px, about 3.2 cm |
+| `lm_c` | the site: ground, road, compound walls | lightmap 1024 px, about 14 cm |
+| `lm_d` | furniture with few triangles | lightmap 2048 px, about 2.2 cm |
+| `vc` | dense things (over 1000 triangles per square metre): cushions, plants, decor | per vertex |
+| `clear`, `lamps` | glass and water; glowing parts | none |
+| shared | trees, shrubs and planter flowers placed many times | a simple shade per vertex |
+
+**Things that were not obvious**
+- Cycles does not denoise what it bakes. The script calls Open Image Denoise from Blender's own library folder
+  (Linux file names; elsewhere it skips the step and says so, and the bake then needs far more samples).
+- Texels with no light at all lie inside solids, where one box meets another. They and the gaps between lightmap
+  pieces are filled from their lit neighbours before and after denoising. Without this every wall joint gets a
+  dark line.
+- Light is stored as a logarithm in 8 bits per channel (0.012 to 16, in Blender's units for a white surface).
+  Lossy WebP at quality 94 was compared with lossless on screenshots: no visible difference, a quarter of the size.
+- Every material becomes a plain one for glTF: flat colours stay, tiled or procedural ones are baked to one
+  repeat of their pattern, object-space patterns (quartz, hedge) become their mean colour.
+- The big tree has a million triangles in the film. For the website its leaves are thinned and enlarged
+  (`THIN` in `export_web.py`).
+- The camera settings per room come from white balls the bake lights at eye height (`room_probes`). `src/baked.js`
+  turns a reading into an exposure and a white balance (`readRooms`); the two anchors, a lamp-lit room and open
+  sunlight, were set by eye against the film's frames.
+
+**Measured (4-core Xeon, no graphics card), bake of 3 Dec 2026:** 63 minutes for the whole bake at 192 samples
+(ground floor 19 min, first floor and roof 15 min, furniture 11 min, per-vertex light 13 min, the rest is setup).
+The download is 9.7 MB on a computer and 8.8 MB on a phone (the model is 8.2 MB of that). In a software browser it
+loads in about 27 s and draws 154 batches, about 386 000 triangles.

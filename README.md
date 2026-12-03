@@ -5,8 +5,9 @@ architect's approved plans, "GF PLAN OPT 01" and "FF PLAN OPT 01" (Vinay Consult
 
 ![front](plan/checks/view-front.jpg)
 
-> **Film and new interior look (paused 30 Nov 2026):** the Blender scene, the beige + sage restyle, the reference
-> study and the next steps are on the `blender` branch: start with [`HANDOFF.md`](HANDOFF.md).
+> **New interior look (Dec 2026):** Walk now shows the detailed, styled house (beige + sage, teak, stone) with its
+> light worked out beforehand in Blender: see "The detailed model in Walk" below. The Blender scene, the film made
+> from it and the next steps are in [`HANDOFF.md`](HANDOFF.md).
 
 ## What you can do
 - **Whole house / Ground / First:** the whole house, or one floor at a time with the walls cut at about 8 ft
@@ -14,7 +15,8 @@ architect's approved plans, "GF PLAN OPT 01" and "FF PLAN OPT 01" (Vinay Consult
 - **3D / Plan / Walk:**
   - **3D:** orbit around the house.
   - **Plan:** a top view like the drawing, with every room's size.
-  - **Walk:** go through at eye height and use the stair.
+  - **Walk:** go through at eye height and use the stair. By day, Walk shows the detailed model (it loads when
+    you first open Walk; a line at the bottom shows the progress).
     - Computer: W A S D or the arrow keys to move (Shift: faster), drag to look, F for free look with the mouse.
     - Phone: left thumb to move, drag with another finger to look.
     - Both: tap or click the floor to walk there; tap a room on the small map to jump to it; **Ground** and
@@ -28,6 +30,40 @@ The walk controls were also driven in a desktop browser and in a phone-sized tou
 tap to walk, the map).
 The screenshots were rendered in a software browser, so speed on a phone is still to be confirmed on a real phone.
 On phones the corner shadows are off and the night view lights only the floors in view.
+
+## The detailed model in Walk
+A browser cannot trace light the way a film renderer does. So the light is worked out once, in Blender (Cycles), and
+stored with the model; the browser only has to draw it.
+
+- **What it is:** the scene the film was rendered from (`tools/blender/build_scene.py`): the styled living room,
+  dining and kitchen, master bedroom and the outside. The other rooms get the website's own furniture and a plain
+  ceiling light each.
+- **Stored light:** the sky's light, every lamp's light and all bounced light.
+  - Walls, floors, ceilings and plain furniture: four lightmap pictures.
+  - Cushions, plants and other finely shaped things: a value per corner point of the mesh.
+  - Trees and shrubs outside, placed many times: one shared model each with a simple shade.
+- **Live in the browser:** the sun's direct light, with one shadow picture drawn once, so sun patches stay sharp.
+- **Camera:** the bake puts a light meter in every room. The exposure and the white balance ease toward the
+  values of the room you stand in, as a camera's would.
+- **Size:** about 10 MB for a computer and 9 MB for a phone (which gets half-size lightmaps).
+
+To make it again (Blender 5.2, Node, Python with numpy and Pillow; about an hour on a 4-core processor):
+
+```bash
+python3 tools/blender/fetch_assets.py .cache/blender-assets           # once: extra CC0 models and fabrics
+npm run dev                                                            # in another terminal
+node tools/web_furniture.cjs out/furniture.glb                         # the website's furniture for the other rooms
+blender -b --factory-startup --python-exit-code 1 -P tools/blender/export_web.py -- \
+    --extra .cache/blender-assets --out out --samples 192 --furniture out/furniture.glb
+python3 tools/blender/pack_web.py out                                  # -> public/assets/baked/
+```
+
+`--quick` on the Blender line runs every step in about five minutes, with coarse light: use it to test a change.
+
+Limits, as of 3 Dec 2026:
+- Day only. With **Night** on, Walk shows the simple model.
+- 3D and Plan still show the simple model, because they cut the walls and hide floors.
+- It was tested in a software browser at computer and phone sizes, not yet on a real phone.
 
 ## Where the geometry comes from
 The plan PDFs are AutoCAD vector plots. `tools/extract_plan.py` reads their lines directly instead of tracing a
@@ -104,6 +140,8 @@ Assets (CC0 textures, sky and models from Poly Haven, plus teak texture from Abu
 - `src/furniture.js`: the furniture.
 - `src/env.js`: the sky, the sun, the road and the compound.
 - `src/walk.js`: walking.
+- `src/baked.js`: the detailed model in Walk: loading, the stored light in the shader, the live sun, the camera
+  settings per room.
 - `src/materials.js`, `src/geom.js`: materials and geometry helpers.
 
 The first model is still on the `main` branch.
