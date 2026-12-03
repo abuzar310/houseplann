@@ -170,17 +170,41 @@ film() {
     done
     say "film pass $step done: $(find "$OUT/film" -name 'f*.png' | wc -l) frames on disk, $(grep -h 'DONE' "$LOGS"/film-*.log | tail -1 | grep -oE '[0-9.]+ s a frame' || echo '?') (last shot)"
   done
+  check_film "$dev" "$res" "$spp"
   join_film
 }
 
-# Join the frames on disk into film.mp4, with the music (tools/film_music.py: 80 bpm, one 3 s bar per shot).
-join_film() {
-  local py="$CACHE/py/bin/python" bars swell music=""
+# The Python that checks and joins the film (Pillow, numpy, soundfile, ffmpeg), set up once.
+film_py() {
+  local py="$CACHE/py/bin/python"
   if [ ! -x "$py" ]; then
     python3 -m venv "$CACHE/py" >"$LOGS/pip-film.log" 2>&1 \
       && "$py" -m pip install -q --disable-pip-version-check pillow numpy soundfile imageio-ffmpeg >>"$LOGS/pip-film.log" 2>&1
   fi
-  "$py" -c "import PIL" 2>/dev/null || py=python3
+  "$py" -c "import PIL, numpy" 2>/dev/null || py=python3
+  echo "$py"
+}
+
+# Broken frames (black walls, lamps off: tools/blender/film_check.py) are deleted and rendered again, once.
+check_film() {
+  local py bad shot frames
+  py=$(film_py)
+  bad=$("$py" "$REPO/tools/blender/film_check.py" "$OUT/film" --delete 2>>"$LOGS/check.log" | grep '^BAD') || return 0
+  while read -r _ shot frames; do
+    say "film: broken frames in $shot ($frames), rendering them again"
+    blend "$REPO/tools/blender/film.py" -- --shot "$shot" --extra "$ASSETS" --out "$OUT/film" --res "$2" \
+      --samples "$3" --device "$1" --frames "$frames" ${FILM_ARGS:-} >>"$LOGS/film-$shot.log" 2>&1 \
+      || say "film: $shot FAILED (broken frames). See out/logs/film-$shot.log"
+  done <<<"$bad"
+  bad=$("$py" "$REPO/tools/blender/film_check.py" "$OUT/film" 2>>"$LOGS/check.log" | grep '^BAD') \
+    && say "film: frames still broken after a second render: $bad"
+  return 0
+}
+
+# Join the frames on disk into film.mp4, with the music (tools/film_music.py: 80 bpm, one 3 s bar per shot).
+join_film() {
+  local py bars swell music=""
+  py=$(film_py)
   command -v ffmpeg >/dev/null || export FFMPEG="$("$py" -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())' 2>/dev/null)"
   read -r bars swell < <("$py" "$REPO/tools/blender/film_shots.py" music)
   if "$py" "$REPO/tools/film_music.py" "$OUT/music.wav" --bars "$bars" --lift 999 --swell "$swell" >"$LOGS/music.log" 2>&1; then
