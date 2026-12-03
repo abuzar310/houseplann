@@ -58,9 +58,16 @@ Kaggle. What is left: a rented card (about $0.30–0.40 an hour for an RTX 4090,
 friend's PC with an RTX card, or this cloud machine's processor (slow, 720p). `tools/kaggle/run.sh` does steps 1–5
 below by itself on any Linux machine and also renders the film.
 
-**First-cut film (2 Dec 2026):** `tools/blender/film_shots.py` (10 shots, 39 s + end card, from the four built
-views: front, living, dining + kitchen, master), `film.py` (renders a shot, resumes), `film_assemble.py` (cuts, dips to
-black, title, end card). No music yet. The remaining 17 shots of the brief's list need rooms that are not built.
+**First-cut film (made 2-3 Dec 2026, sent to the owner as a file):** 42 s, 1280x720, 16 samples, all 936 frames
+rendered on this cloud machine's processor in about 9.5 hours (20-65 s a frame), with music, title and end card.
+- `tools/blender/film_shots.py`: 10 shots, 39 s + end card, from the four built views (front, living, dining +
+  kitchen, master). The remaining 17 shots of the brief's list need rooms that are not built.
+- `film.py` renders a shot and resumes; `film_assemble.py` cuts, dips to black, adds title, end card and the music
+  from `tools/film_music.py`.
+- 27 frames came out broken (black railing, black walls, lamps off). The likely cause, a Blender image loaded and
+  removed between renders, is fixed in `film.py`; `film_check.py` finds such frames and `run.sh` renders them again.
+- The machine restarted three times; frames on disk survived each time and the render resumed.
+- Not done: the owner has not yet said what they think of it. A full-quality 1080p film still needs a graphics card.
 
 1. Install **Blender 5.2 LTS** from blender.org. Add shapely to Blender's own Python:
    `"<Blender folder>/5.2/python/bin/python" -m pip install shapely`.

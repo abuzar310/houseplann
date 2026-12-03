@@ -8,9 +8,14 @@ Frames go to OUT/<shot>/f0001.png, f0002.png ...; frames already on disk are ski
 it stopped. The camera is placed directly for every frame (no keyframes, so no Blender 5 animation-API issues), at
 constant speed, except the film's first shot (eases in over 1 s) and last shot (eases out over its last 1 s).
 Each shot is built in its own Blender run: the time of day, exposure and grade differ per shot.
+
+A rendered frame is first kept raw (.raw-f0001.png) and gets its vignette and final name only after the last render
+of the run, or at the start of the next run if this one is stopped (see finish). So while a shot renders, its new
+frames do not show as f*.png yet.
 """
 import argparse
 import os
+import shutil
 import sys
 import time
 import types
@@ -61,6 +66,22 @@ def camera_at(shot, base, u):
     raise ValueError(f"unknown move {move}")
 
 
+def finish(out):
+    """Raw frames become finished frames: vignette, final name. Only called when no render follows in this Blender
+    run. The vignette loads and removes a Blender image; doing that between renders that keep their data
+    (use_persistent_data) broke later frames of the same run on 2-3 Dec 2026: first a material turned black, then
+    the walls, then the lamps went out (27 of 936 frames; tools/blender/film_check.py finds such frames)."""
+    for part in out.glob(".part-f*.png"):      # a render or a vignette that was cut off
+        part.unlink()
+    for raw in sorted(out.glob(".raw-f*.png")):
+        name = raw.name[len(".raw-"):]
+        part = out / f".part-{name}"
+        shutil.copyfile(raw, part)             # the raw frame stays whole until the finished one is in place
+        bs.vignette(part)
+        os.replace(part, out / name)
+        raw.unlink()
+
+
 def frame_list(spec, n, step):
     if spec:
         if "-" in spec:
@@ -95,6 +116,7 @@ def main(argv):
     n = fs.frames(shot)
     out = Path(a.out) / shot["id"]
     out.mkdir(parents=True, exist_ok=True)
+    finish(out)                                # frames a stopped run left raw
     todo = [f for f in frame_list(a.frames, n, a.step) if not (out / f"f{f:04d}.png").exists()
             or (out / f"f{f:04d}.png").stat().st_size == 0]
     if not todo:
@@ -128,23 +150,24 @@ def main(argv):
 
     total = n / fs.FPS
     times = []
-    for f in todo:
-        if a.deadline and time.time() + (sum(times) / len(times) if times else 0) > a.deadline:
-            print(f"SHOT {shot['id']} STOPPED at the deadline after {len(times)} frames", flush=True)
-            break
-        u = progress((f - 1) / fs.FPS, total - 1 / fs.FPS, shot.get("ease"))
-        pos, tgt = camera_at(shot, base, u)
-        cam.location = pos
-        cam.rotation_euler = (tgt - pos).to_track_quat("-Z", "Y").to_euler()
-        path = out / f"f{f:04d}.png"
-        tmp = out / f".f{f:04d}.png"           # written whole, then renamed: a frame on disk is always complete
-        sc.render.filepath = str(tmp)
-        t = time.time()
-        bpy.ops.render.render(write_still=True)
-        bs.vignette(tmp)
-        os.replace(tmp, path)
-        times.append(time.time() - t)
-        print(f"FRAME {shot['id']} {f}/{n} {times[-1]:.1f} s", flush=True)
+    try:
+        for f in todo:
+            if a.deadline and time.time() + (sum(times) / len(times) if times else 0) > a.deadline:
+                print(f"SHOT {shot['id']} STOPPED at the deadline after {len(times)} frames", flush=True)
+                break
+            u = progress((f - 1) / fs.FPS, total - 1 / fs.FPS, shot.get("ease"))
+            pos, tgt = camera_at(shot, base, u)
+            cam.location = pos
+            cam.rotation_euler = (tgt - pos).to_track_quat("-Z", "Y").to_euler()
+            part = out / f".part-f{f:04d}.png"     # written whole, then renamed: a raw frame is always complete
+            sc.render.filepath = str(part)
+            t = time.time()
+            bpy.ops.render.render(write_still=True)
+            os.replace(part, out / f".raw-f{f:04d}.png")
+            times.append(time.time() - t)
+            print(f"FRAME {shot['id']} {f}/{n} {times[-1]:.1f} s", flush=True)
+    finally:
+        finish(out)
     if not times:
         return
     rest = times[1:] or times

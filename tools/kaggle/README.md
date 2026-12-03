@@ -43,6 +43,8 @@ Results are in `kaggle-out/`: `report.txt` (the card, times, a line per step), `
 - `film` renders `tools/blender/film_shots.py` in passes: every 8th frame, every 2nd, then all. It stops
   `FILM_HOURS` after the start (default 10) and joins what it has, repeating the last frame where one is missing. Run it
   again and it continues from the frames on disk.
+- Before joining, `film` looks for broken frames (`tools/blender/film_check.py`: black walls, lamps off), deletes them
+  and renders them once more. `report.txt` names them.
 
 On a processor alone (how the first cut was made on 2 Dec 2026):
 
