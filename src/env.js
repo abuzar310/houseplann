@@ -16,6 +16,8 @@ export function sunDirection(hour, dayOfYear = 30) {
   return new THREE.Vector3(north, up, east).normalize();
 }
 
+const SUN_HOUR = 9.5;     // solar time of the simple model's daylight (the detailed model in Walk is baked at 8.0)
+
 export function buildEnvironment(scene, renderer, M, { onReady } = {}) {
   const center = new THREE.Vector3(32, 0, 20);
   const pmrem = new THREE.PMREMGenerator(renderer);
@@ -31,8 +33,23 @@ export function buildEnvironment(scene, renderer, M, { onReady } = {}) {
     scene.environment = envTex;
     done();
   };
+  // The sky has a sun of its own, SKY_SUN_U of the way across both pictures. They are turned about the vertical
+  // so that it stands on the compass bearing of the model's sun: the bright side of the sky is then the side
+  // the shadows come from. (Its height stays the photo's, about 49 degrees.)
+  const SKY_SUN_U = 0.6;
+  const toSun = sunDirection(SUN_HOUR);
+  const turn = (((Math.atan2(toSun.z, toSun.x) / (2 * Math.PI) + 0.5 - SKY_SUN_U) % 1) + 1) % 1;   // of the width, rightward
   let hdrFailed = false;
-  new THREE.TextureLoader().load('assets/hdri/sky_2k.jpg', (t) => {
+  new THREE.TextureLoader().load('assets/hdri/sky_2k.jpg', (loaded) => {
+    const img = loaded.image;
+    const c = document.createElement('canvas');
+    c.width = img.width; c.height = img.height;
+    const shift = Math.round(turn * img.width);
+    const g2 = c.getContext('2d');
+    g2.drawImage(img, shift, 0);
+    g2.drawImage(img, shift - img.width, 0);
+    loaded.dispose();
+    const t = new THREE.CanvasTexture(c);
     t.mapping = THREE.EquirectangularReflectionMapping;
     t.colorSpace = THREE.SRGBColorSpace;
     skyTex = t;
@@ -40,6 +57,18 @@ export function buildEnvironment(scene, renderer, M, { onReady } = {}) {
     if (hdrFailed) useSkyForLight();
   });
   new RGBELoader().load('assets/hdri/kloofendal_48d_partly_cloudy_puresky_1k.hdr', (hdr) => {
+    const { data, width, height } = hdr.image;
+    const n = data.length / (width * height);          // numbers per pixel
+    const shift = Math.round(turn * width) * n;
+    if (shift) {
+      const row = new data.constructor(width * n);
+      for (let y = 0; y < height; y++) {
+        const line = data.subarray(y * width * n, (y + 1) * width * n);
+        row.set(line.subarray(width * n - shift), 0);
+        row.set(line.subarray(0, width * n - shift), shift);
+        line.set(row);
+      }
+    }
     hdr.mapping = THREE.EquirectangularReflectionMapping;
     envTex = pmrem.fromEquirectangular(hdr).texture;
     scene.environment = envTex;
@@ -61,7 +90,7 @@ export function buildEnvironment(scene, renderer, M, { onReady } = {}) {
     sun.position.copy(center).addScaledVector(d, 120);
     sun.intensity = Math.max(0, 3.4 * Math.min(1, d.y * 2.2));
   };
-  setSun(9.5);
+  setSun(SUN_HOUR);
 
   const hemi = new THREE.HemisphereLight(0xdfeaff, 0x8f8473, 0.35);
   scene.add(hemi);
@@ -102,7 +131,7 @@ export function buildEnvironment(scene, renderer, M, { onReady } = {}) {
     scene.background = on ? nightSky : skyTex;
     moon.intensity = on ? 0.35 : 0;
     hemi.intensity = on ? 0.08 : 0.35;
-    setSun(on ? 19.5 : 9.5);
+    setSun(on ? 19.5 : SUN_HOUR);
   };
   return { sun, hemi, setSun, setNight, surroundings: g, center };
 }

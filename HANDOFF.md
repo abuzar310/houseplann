@@ -203,6 +203,9 @@ the commands; this is what a person continuing the work needs to know.
     texels just inside it (`trim`).
 - A surface that folds over itself shows as a hole in a browser, which draws one side only. The hedges did
   (long thin cells pushed about by a displacement); they now have cells of about 15 cm.
+- The sky photo has a sun of its own. `src/env.js` turns the sky picture and the sky light about the vertical so
+  that this sun stands on the compass bearing of the model's sun; before, the sky was brightest in the north-east
+  while the shadows said south-east.
 - `--reuse OLD_OUT` on the export takes the light of every group whose shape and lightmap layout are unchanged
   from an earlier bake. After a small change (the stair rail), only the changed group is baked again.
 - Light is stored as a logarithm in 8 bits per channel (0.012 to 16, in Blender's units for a white surface).
