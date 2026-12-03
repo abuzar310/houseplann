@@ -1,20 +1,29 @@
-// Walk through the house at eye height: drag to look, W A S D / arrows (or the on-screen pad) to move.
-// Walls stop you, the stair takes you between floors, and you cannot step into the open-to-below areas.
+// Walk through the house at eye height.
+//   Computer: W A S D or the arrows to move (Shift: faster), drag to look, click the floor to walk there,
+//             F for free look with the mouse (Esc gives the mouse back).
+//   Phone:    left thumb to move, drag to look, tap the floor to walk there.
+//   Both:     tap a room on the map to jump there; the stair takes you between floors.
+// Walls stop you, and you cannot step into the open-to-below areas.
 import * as THREE from 'three';
-import { inRect } from './geom.js';
+import { inRect, pointInPoly } from './geom.js';
 import { stairHeights, GF_ROOM_LEVEL } from './structure.js';
-import { pointInPoly } from './geom.js';
 
-const EYE = 5.3, RADIUS = 0.8, SPEED = 7;
+const EYE = 5.3, RADIUS = 0.8, SPEED = 6.5, RUN = 1.8;
+const FLOOR_NAME = { gf: 'Ground floor', ff: 'First floor', roof: 'Terrace' };
+const OUTSIDE = /yard|parking|sit-out|balcony|porch|pool|court|garden|utility/i;
 
-export function createWalk(camera, dom, plan, colliders) {
+export function createWalk(camera, dom, plan, colliders, { scene, onExit } = {}) {
   const L = plan.levels, s = plan.stair, { riser } = stairHeights(plan);
   const [n1] = s.risers;
+  const [PW, PD] = plan.plot;
   let active = false, yaw = 0, pitch = 0, footY = L.gf;
   const pos = new THREE.Vector3();
+  const vel = new THREE.Vector2();          // smoothed ground speed (x, z), ft/s
   const keys = new Set();
   const pad = { x: 0, y: 0 };
+  let goal = null;                          // where a tap on the floor is taking you: { x, z, stuck, last }
 
+  // ---------------------------------------------------------------- where you can stand
   // height of the stair at (x, z) for the flight starting on a floor at y0, or null if not on it
   const stairY = (x, z, y0) => {
     const yl = y0 + n1 * riser;
@@ -29,17 +38,18 @@ export function createWalk(camera, dom, plan, colliders) {
   const pool = plan.floors.gf.fixtures.find((f) => f.kind === 'pool')?.r;
   const roofRings = plan.slabs.roof.map((r) => r.outer);
   const [sx1, sz1, sx2, sz2] = plan.stair_room;
+  const roomAt = (x, z, k) => plan.floors[k]?.rooms.find((r) => pointInPoly(x, z, r.poly));
   // floor height where you stand when not on the stair
   const floorAt = (x, z, k) => {
     if (k === 'roof') return L.roof;
     if (k === 'ff') return L.ff;
-    const room = plan.floors.gf.rooms.find((r) => pointInPoly(x, z, r.poly));
+    const room = roomAt(x, z, 'gf');
     return room ? (GF_ROOM_LEVEL[room.name] ?? L.gf) : L.gf;
   };
   const onStair = (x, z) => x >= s.x_up[0] && x <= s.x_down[1] && z >= s.landing[1] && z <= s.first_nosing_z + s.tread;
   const blocked = (x, z, y) => {
     const k = storeyOf(y + 0.5);
-    if (x < 0.5 || x > 63.5 || z < 2.9 || z > 39.5) return true;
+    if (x < 0.5 || x > PW - 0.5 || z < 2.9 || z > PD - 0.5) return true;
     if (k === 'gf' && pool && inRect(x, z, pool, 0.3)) return true;
     if (k === 'roof') {
       // the terrace: inside the roof outline, out of the stair room only through its door
@@ -60,51 +70,236 @@ export function createWalk(camera, dom, plan, colliders) {
     return false;
   };
 
-  const look = { on: false, x: 0, y: 0 };
-  dom.addEventListener('pointerdown', (e) => { if (!active) return; look.on = true; look.x = e.clientX; look.y = e.clientY; });
-  addEventListener('pointerup', () => { look.on = false; });
-  addEventListener('pointermove', (e) => {
-    if (!active || !look.on) return;
-    yaw -= (e.clientX - look.x) * 0.004; pitch -= (e.clientY - look.y) * 0.004;
-    pitch = Math.max(-1.2, Math.min(1.2, pitch));
-    look.x = e.clientX; look.y = e.clientY;
-  });
-  addEventListener('keydown', (e) => keys.add(e.key.toLowerCase()));
-  addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
-
-  const padEl = document.getElementById('pad'), stick = document.getElementById('stick');
-  const padMove = (e) => {
-    const r = padEl.getBoundingClientRect();
-    const dx = (e.clientX - (r.left + r.width / 2)) / (r.width / 2), dy = (e.clientY - (r.top + r.height / 2)) / (r.height / 2);
-    const l = Math.min(1, Math.hypot(dx, dy)) / (Math.hypot(dx, dy) || 1);
-    pad.x = dx * l; pad.y = dy * l;
-    stick.style.transform = `translate(${pad.x * 40}px, ${pad.y * 40}px)`;
+  // ---------------------------------------------------------------- the screen: exit, room name, map, help
+  const $ = (id) => document.getElementById(id);
+  const hud = $('walkhud'), roomEl = $('wroom'), mapEl = $('wmap'), helpEl = $('whelp'), padEl = $('pad'), stick = $('stick');
+  const coarse = matchMedia('(pointer: coarse)').matches;
+  let helpTimer = 0;
+  const showHelp = (on) => {
+    clearTimeout(helpTimer);
+    helpEl.hidden = !on;
+    if (on) helpTimer = setTimeout(() => { helpEl.hidden = true; }, 9000);
   };
-  padEl.addEventListener('pointerdown', (e) => { e.stopPropagation(); padEl.setPointerCapture(e.pointerId); padMove(e); });
-  padEl.addEventListener('pointermove', (e) => { if (padEl.hasPointerCapture(e.pointerId)) padMove(e); });
-  padEl.addEventListener('pointerup', () => { pad.x = pad.y = 0; stick.style.transform = ''; });
+  helpEl.innerHTML = coarse
+    ? '<b>Left thumb</b> move<br><b>Drag</b> look around<br><b>Tap the floor</b> walk there<br><b>Map</b> jump to a room'
+    : '<b>W A S D</b> or arrows: move · <b>Shift</b> faster<br><b>Drag</b> look around · <b>F</b> free look<br><b>Click the floor</b> walk there<br><b>Map</b> jump to a room';
+  $('wexit').addEventListener('click', () => onExit?.());
+  $('whelpbtn').addEventListener('click', () => showHelp(helpEl.hidden));
+  hud.querySelectorAll('[data-wfloor]').forEach((b) => b.addEventListener('click', () => go(b.dataset.wfloor)));
+  const used = () => { if (!helpEl.hidden) showHelp(false); };
+
+  // the map: the plan of the floor you are on, a dot for you, a wedge for where you look
+  const mctx = mapEl.getContext('2d');
+  let mapKey = '';
+  function drawMap() {
+    const k = storeyOf(footY + 0.5), fk = k === 'roof' ? 'ff' : k;
+    const key = `${fk}|${pos.x.toFixed(1)}|${pos.z.toFixed(1)}|${yaw.toFixed(2)}|${mapEl.clientWidth}`;
+    if (key === mapKey) return;
+    mapKey = key;
+    const dpr = Math.min(devicePixelRatio || 1, 2), w = mapEl.clientWidth, h = mapEl.clientHeight;
+    if (mapEl.width !== Math.round(w * dpr)) { mapEl.width = Math.round(w * dpr); mapEl.height = Math.round(h * dpr); }
+    const g = mctx, sx = (w / PW) * dpr, sz = (h / PD) * dpr;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, mapEl.width, mapEl.height);
+    g.lineJoin = 'round';
+    for (const r of plan.floors[fk].rooms) {
+      g.beginPath();
+      r.poly.forEach(([x, z], i) => (i ? g.lineTo(x * sx, z * sz) : g.moveTo(x * sx, z * sz)));
+      g.closePath();
+      g.fillStyle = OUTSIDE.test(r.name) ? 'rgba(206, 214, 190, 0.95)' : 'rgba(250, 246, 238, 0.97)';
+      g.fill();
+      g.lineWidth = 1 * dpr; g.strokeStyle = 'rgba(70, 55, 40, 0.55)'; g.stroke();
+    }
+    if (fk === 'ff') {
+      g.fillStyle = 'rgba(70, 55, 40, 0.16)';
+      for (const v of plan.floors.ff.voids) if (/living|foyer/i.test(v.name)) g.fillRect(v.r[0] * sx, v.r[1] * sz, (v.r[2] - v.r[0]) * sx, (v.r[3] - v.r[1]) * sz);
+    }
+    // the stair
+    g.strokeStyle = 'rgba(70, 55, 40, 0.45)'; g.lineWidth = 0.8 * dpr;
+    for (let z = s.landing[3] + 0.8; z < s.first_nosing_z; z += 1.6) {
+      g.beginPath(); g.moveTo(s.x_up[0] * sx, z * sz); g.lineTo(s.x_down[1] * sx, z * sz); g.stroke();
+    }
+    // you
+    const px = pos.x * sx, pz = pos.z * sz, a = Math.atan2(-Math.cos(yaw), -Math.sin(yaw));
+    g.beginPath(); g.moveTo(px, pz); g.arc(px, pz, 15 * dpr, a - 0.5, a + 0.5); g.closePath();
+    g.fillStyle = 'rgba(138, 90, 43, 0.35)'; g.fill();
+    g.beginPath(); g.arc(px, pz, 4 * dpr, 0, 7);
+    g.fillStyle = '#8a5a2b'; g.fill(); g.lineWidth = 1.5 * dpr; g.strokeStyle = '#fff'; g.stroke();
+  }
+  mapEl.addEventListener('pointerdown', (e) => {
+    e.stopPropagation(); used();
+    const r = mapEl.getBoundingClientRect();
+    const x = ((e.clientX - r.left) / r.width) * PW, z = ((e.clientY - r.top) / r.height) * PD;
+    const k = storeyOf(footY + 0.5), fk = k === 'roof' ? 'ff' : k;
+    const y = L[fk];
+    let tx = x, tz = z;
+    if (blocked(tx, tz, y)) {                                  // a wall or a void: use the room's middle
+      const room = roomAt(x, z, fk); if (!room) return;
+      [tx, tz] = room.label;
+      if (blocked(tx, tz, y)) return;
+    }
+    const dx = tx - pos.x, dz = tz - pos.z;
+    place(tx, tz, floorAt(tx, tz, fk));
+    if (Math.hypot(dx, dz) > 3) yaw = Math.atan2(-dx, -dz);    // keep facing the way you travelled
+  });
+
+  let roomTimer = 0, roomText = '';
+  function showRoom(dt) {
+    roomTimer -= dt; if (roomTimer > 0) return; roomTimer = 0.2;
+    const k = storeyOf(footY + 0.5);
+    const name = onStair(pos.x, pos.z) && k !== 'roof' ? 'Staircase' : k === 'roof' ? '' : roomAt(pos.x, pos.z, k)?.name ?? '';
+    const t = name ? `<b>${name}</b><span>${FLOOR_NAME[k]}</span>` : `<b>${FLOOR_NAME[k]}</b>`;
+    if (t !== roomText) { roomText = t; roomEl.innerHTML = t; }
+    hud.querySelectorAll('[data-wfloor]').forEach((b) => b.classList.toggle('on', b.dataset.wfloor === (k === 'roof' ? '' : k)));
+  }
+
+  // ---------------------------------------------------------------- looking and moving
+  const clampPitch = () => { pitch = Math.max(-1.25, Math.min(1.25, pitch)); };
+  const ptr = { move: null, look: null };
+  const stickAt = (cx, cy, dx, dy) => {
+    padEl.style.left = `${cx - 60}px`; padEl.style.top = `${cy - 60}px`; padEl.style.bottom = 'auto';
+    stick.style.transform = `translate(${dx * 40}px, ${dy * 40}px)`;
+    padEl.classList.add('held');
+  };
+  const stickRest = () => { padEl.style.left = padEl.style.top = padEl.style.bottom = ''; stick.style.transform = ''; padEl.classList.remove('held'); };
+  dom.addEventListener('pointerdown', (e) => {
+    if (!active) return;
+    used();
+    const touch = e.pointerType !== 'mouse';
+    if (touch && !ptr.move && e.clientX < innerWidth * 0.45 && e.clientY > innerHeight * 0.4) {
+      ptr.move = { id: e.pointerId, x0: e.clientX, y0: e.clientY };
+      goal = null; marker.visible = false;
+      stickAt(e.clientX, e.clientY, 0, 0);
+    } else if (!ptr.look) {
+      ptr.look = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), moved: 0 };
+    } else return;
+    try { dom.setPointerCapture(e.pointerId); } catch { /* a locked or synthetic pointer */ }
+  });
+  dom.addEventListener('pointermove', (e) => {
+    if (!active) return;
+    if (document.pointerLockElement === dom) {
+      yaw -= e.movementX * 0.0022; pitch -= e.movementY * 0.0022; clampPitch();
+      if (ptr.look) ptr.look.moved += Math.abs(e.movementX) + Math.abs(e.movementY);
+      return;
+    }
+    if (ptr.move && e.pointerId === ptr.move.id) {
+      let dx = (e.clientX - ptr.move.x0) / 60, dy = (e.clientY - ptr.move.y0) / 60;
+      const l = Math.hypot(dx, dy); if (l > 1) { dx /= l; dy /= l; }
+      pad.x = dx; pad.y = dy;
+      stickAt(ptr.move.x0, ptr.move.y0, dx, dy);
+    } else if (ptr.look && e.pointerId === ptr.look.id) {
+      const dx = e.clientX - ptr.look.x, dy = e.clientY - ptr.look.y;
+      const k = e.pointerType === 'mouse' ? 0.004 : 0.005;
+      yaw -= dx * k; pitch -= dy * k; clampPitch();
+      ptr.look.x = e.clientX; ptr.look.y = e.clientY; ptr.look.moved += Math.abs(dx) + Math.abs(dy);
+    }
+  });
+  const release = (e) => {
+    if (ptr.move && e.pointerId === ptr.move.id) { ptr.move = null; pad.x = pad.y = 0; stickRest(); }
+    if (ptr.look && e.pointerId === ptr.look.id) {
+      const l = ptr.look; ptr.look = null;
+      if (active && e.type === 'pointerup' && l.moved < 8 && performance.now() - l.t < 400) {
+        const locked = document.pointerLockElement === dom;
+        walkTo(locked ? innerWidth / 2 : e.clientX, locked ? innerHeight / 2 : e.clientY);
+      }
+    }
+  };
+  dom.addEventListener('pointerup', release);
+  dom.addEventListener('pointercancel', release);
+
+  const freeLook = () => { if (document.pointerLockElement === dom) document.exitPointerLock(); else dom.requestPointerLock?.(); };
+  $('wfree').addEventListener('click', freeLook);
+  document.addEventListener('pointerlockchange', () => {
+    const on = document.pointerLockElement === dom;
+    document.body.classList.toggle('freelook', on);
+    $('wfree').textContent = on ? 'Esc: release the mouse' : 'Free look (F)';
+  });
+  addEventListener('keydown', (e) => {
+    if (!active || e.target.closest?.('input, textarea')) return;
+    const k = e.key.toLowerCase();
+    if (k === 'f') { freeLook(); return; }
+    if (k.startsWith('arrow') || k === ' ') e.preventDefault();
+    keys.add(k); used();
+  });
+  addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
+  addEventListener('blur', () => keys.clear());
+
+  // a ring on the floor where a tap is taking you
+  const marker = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.6, 40).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: 0x8a5a2b, transparent: true, opacity: 0.85, depthTest: false, toneMapped: false }));
+  marker.renderOrder = 50; marker.visible = false; marker.name = 'walk marker';
+  scene?.add(marker);
+  const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+  function walkTo(cx, cy) {
+    ndc.set((cx / innerWidth) * 2 - 1, -(cy / innerHeight) * 2 + 1);
+    ray.setFromCamera(ndc, camera);
+    const o = ray.ray.origin, d = ray.ray.direction;
+    if (d.y > -0.04) return;                                   // a wall, the ceiling or the sky
+    const t = (footY - o.y) / d.y;
+    if (t <= 0 || t > 80) return;
+    // go as far along the straight line as there is free floor
+    const tx = o.x + d.x * t, tz = o.z + d.z * t, n = Math.ceil(Math.hypot(tx - pos.x, tz - pos.z) / 0.4);
+    let gx = pos.x, gz = pos.z;
+    for (let i = 1; i <= n; i++) {
+      const x = pos.x + ((tx - pos.x) * i) / n, z = pos.z + ((tz - pos.z) * i) / n;
+      if (blocked(x, z, footY) && !onStair(x, z)) break;
+      gx = x; gz = z;
+    }
+    if (Math.hypot(gx - pos.x, gz - pos.z) < 0.6) return;
+    goal = { x: gx, z: gz, stuck: 0, last: Infinity };
+    marker.position.set(gx, footY + 0.08, gz); marker.visible = true;
+  }
+
+  function place(x, z, foot) { pos.set(x, 0, z); footY = foot; vel.set(0, 0); goal = null; marker.visible = false; }
+  function go(k) {
+    // the foyer facing into the living room (ground) or the walkway over it (first floor)
+    if (k === 'ff') { place(34.1, 22, L.ff); yaw = Math.PI; } else { place(47, 28, L.gf); yaw = Math.PI / 2 + 0.25; }
+    pitch = -0.05;
+  }
+  function fit() {
+    const a = innerWidth / innerHeight;                        // on a tall phone, widen the view
+    camera.fov = Math.min(96, Math.max(70, (2 * Math.atan(0.6 / a) * 180) / Math.PI));
+    camera.updateProjectionMatrix();
+  }
 
   return {
     enter(k) {
       active = true;
-      footY = L[k];
-      // start in the foyer facing into the living room (ground) or on the walkway (first floor)
-      if (k === 'gf') { pos.set(47, 0, 28); yaw = Math.PI / 2 + 0.25; } else { pos.set(34.1, 0, 22); yaw = Math.PI; }
-      pitch = -0.05;
-      camera.fov = 70; camera.updateProjectionMatrix();
+      go(k === 'ff' ? 'ff' : 'gf');
+      fit();
+      roomText = ''; mapKey = '';
+      showHelp(true);
     },
-    exit() { active = false; camera.position.set(98, 62, 92); dispatchEvent(new Event('resize')); },
+    exit() {
+      active = false; goal = null; marker.visible = false; keys.clear(); pad.x = pad.y = 0; ptr.move = ptr.look = null; stickRest();
+      if (document.pointerLockElement === dom) document.exitPointerLock();
+      showHelp(false);
+      camera.position.set(98, 62, 92); dispatchEvent(new Event('resize'));
+    },
+    resize: fit,
     update(dt) {
       const f = (keys.has('w') || keys.has('arrowup') ? 1 : 0) - (keys.has('s') || keys.has('arrowdown') ? 1 : 0) - pad.y;
       const r = (keys.has('d') || keys.has('arrowright') ? 1 : 0) - (keys.has('a') || keys.has('arrowleft') ? 1 : 0) + pad.x;
-      const fw = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw)), rt = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
-      const mv = fw.multiplyScalar(f).add(rt.multiplyScalar(r));
-      if (mv.lengthSq() > 1) mv.normalize();
-      mv.multiplyScalar(SPEED * dt);
-      for (const [dx, dz] of [[mv.x, 0], [0, mv.z]]) {
-        const nx = pos.x + dx, nz = pos.z + dz;
-        if (!blocked(nx, nz, footY)) { pos.x = nx; pos.z = nz; }
+      const want = new THREE.Vector2();
+      if (f || r) { goal = null; marker.visible = false; }
+      if (goal) {
+        const dx = goal.x - pos.x, dz = goal.z - pos.z, dist = Math.hypot(dx, dz);
+        goal.stuck = dist > goal.last - 0.2 * SPEED * dt ? goal.stuck + dt : 0;
+        goal.last = dist;
+        if (dist < 0.3 || goal.stuck > 0.5) { goal = null; marker.visible = false; }
+        else want.set(dx, dz).multiplyScalar(Math.min(SPEED * 1.3, dist * 3 + 1.2) / dist);
+      } else if (f || r) {
+        const mx = -Math.sin(yaw) * f + Math.cos(yaw) * r, mz = -Math.cos(yaw) * f - Math.sin(yaw) * r;
+        want.set(mx, mz);
+        if (want.lengthSq() > 1) want.normalize();
+        want.multiplyScalar(SPEED * (keys.has('shift') ? RUN : 1));
       }
+      vel.lerp(want, Math.min(1, dt * 10));
+      if (vel.lengthSq() < 1e-4 && !want.lengthSq()) vel.set(0, 0);
+      // one axis at a time, so you slide along a wall instead of stopping at it
+      const nx = pos.x + vel.x * dt, nz = pos.z + vel.y * dt;
+      if (vel.x && !blocked(nx, pos.z, footY)) pos.x = nx; else vel.x = 0;
+      if (vel.y && !blocked(pos.x, nz, footY)) pos.z = nz; else vel.y = 0;
       // floor height: on the stair, the flight nearest your height (ground->first or first->roof); elsewhere
       // the floor of the storey you are on
       let y = null;
@@ -117,10 +312,12 @@ export function createWalk(camera, dom, plan, colliders) {
       footY += (y - footY) * Math.min(1, dt * 12);
       camera.position.set(pos.x, footY + EYE, pos.z);
       camera.rotation.set(pitch, yaw, 0, 'YXZ');
+      if (marker.visible) { marker.position.y = footY + 0.08; marker.material.opacity = 0.55 + 0.3 * Math.sin(performance.now() / 160); }
+      showRoom(dt); drawMap();
     },
     get active() { return active; },
-    get state() { return { x: pos.x, z: pos.z, footY }; },
-    set(x, z, foot, yw) { pos.set(x, 0, z); footY = foot; if (yw != null) yaw = yw; },
-    keys,
+    get state() { return { x: pos.x, z: pos.z, footY, yaw, pitch, goal: goal && { x: goal.x, z: goal.z } }; },
+    set(x, z, foot, yw) { place(x, z, foot); if (yw != null) yaw = yw; },
+    walkTo, go, keys,
   };
 }

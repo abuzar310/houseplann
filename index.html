@@ -33,8 +33,23 @@
     </div>
   </nav>
   <div id="info" hidden></div>
-  <div id="walkhelp" hidden>Drag to look · W A S D / arrows to walk · on a phone, use the pad</div>
-  <div id="pad" hidden><div id="stick"></div></div>
+  <div id="walkhud" hidden>
+    <div id="wtop">
+      <button id="wexit" title="Back to the 3D model">← Exit walk</button>
+      <div id="wroom"></div>
+    </div>
+    <div id="wside">
+      <canvas id="wmap" title="Tap a room to jump there"></canvas>
+      <div id="wfloors">
+        <button data-wfloor="gf">Ground</button>
+        <button data-wfloor="ff">First</button>
+        <button id="wfree">Free look (F)</button>
+        <button id="whelpbtn" title="How to move">?</button>
+      </div>
+    </div>
+    <div id="whelp" hidden></div>
+    <div id="pad"><div id="stick"></div></div>
+  </div>
   <div id="loading">Loading the house…</div>
   <script type="module" src="./src/main.js"></script>
 </body>

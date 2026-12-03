@@ -14,13 +14,18 @@ architect's approved plans, "GF PLAN OPT 01" and "FF PLAN OPT 01" (Vinay Consult
 - **3D / Plan / Walk:**
   - **3D:** orbit around the house.
   - **Plan:** a top view like the drawing, with every room's size.
-  - **Walk:** go through at eye height and use the stair. On a computer, drag to look and use W A S D or the
-    arrow keys. On a phone, use the on-screen pad.
+  - **Walk:** go through at eye height and use the stair.
+    - Computer: W A S D or the arrow keys to move (Shift: faster), drag to look, F for free look with the mouse.
+    - Phone: left thumb to move, drag with another finger to look.
+    - Both: tap or click the floor to walk there; tap a room on the small map to jump to it; **Ground** and
+      **First** switch floors; the room's name shows at the top left.
 - **Labels, Roof, Furniture:** show or hide each. **Night:** the house lit at night.
 - **HD:** soft shadows in corners. It is on by default on a computer and off on a phone.
 - Click a floor to see that room's size and area.
 
 Tested with a scripted walk: ground floor, up the stair (landing at 7'-6"), first floor, and back down, with no jumps.
+The walk controls were also driven in a desktop browser and in a phone-sized touch browser (two fingers at once,
+tap to walk, the map).
 The screenshots were rendered in a software browser, so speed on a phone is still to be confirmed on a real phone.
 On phones the corner shadows are off and the night view lights only the floors in view.
 

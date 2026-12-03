@@ -96,7 +96,7 @@ for (const k of ['gf', 'ff']) {
 
 // ---------------------------------------------------------------- state + UI
 const state = { floor: 'all', view: 'orbit', labels: true, roof: true, furniture: true, night: false, hq: !coarse };
-const walk = createWalk(camera, renderer.domElement, plan, colliders);
+const walk = createWalk(camera, renderer.domElement, plan, colliders, { scene, onExit: () => setView('orbit') });
 
 // dollhouse cut: when one floor is shown, everything above ~8 ft over that floor is cut away
 const cut = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
@@ -122,8 +122,8 @@ function apply() {
   document.querySelectorAll('[data-floor]').forEach((b) => b.classList.toggle('on', b.dataset.floor === f));
   document.querySelectorAll('[data-view]').forEach((b) => b.classList.toggle('on', b.dataset.view === state.view));
   document.querySelectorAll('[data-toggle]').forEach((b) => b.classList.toggle('on', !!state[b.dataset.toggle]));
-  document.getElementById('walkhelp').hidden = state.view !== 'walk';
-  document.getElementById('pad').hidden = state.view !== 'walk' || !matchMedia('(pointer: coarse)').matches;
+  document.getElementById('walkhud').hidden = !walking;
+  document.body.classList.toggle('walking', walking);
 }
 
 function setFloor(f) {
@@ -208,6 +208,7 @@ function resize() {
   camera.aspect = a;
   if (state.view !== 'walk') camera.fov = a < 1 ? Math.min(72, 34 / a) : 40;
   camera.updateProjectionMatrix();
+  if (state.view === 'walk') walk.resize();
   // the plan: road at the bottom on a wide screen; on a tall phone screen turned so the 64 ft side runs down it
   const portrait = a < 0.9;
   ortho.up.set(...(portrait ? [1, 0, 0] : [0, 0, -1]));
