@@ -146,4 +146,4 @@ Assets (CC0 textures, sky and models from Poly Haven, plus teak texture from Abu
   settings per room.
 - `src/materials.js`, `src/geom.js`: materials and geometry helpers.
 
-The first model is still on the `main` branch.
+The first model is in this repository's history (the commits before November 2026).

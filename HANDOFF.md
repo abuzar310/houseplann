@@ -9,13 +9,14 @@ have taken weeks. The film will be made later on a laptop with a GPU.
 
 **Since then (2-3 Dec 2026):** a first-cut film was rendered on the processor (section 4), and the owner changed
 direction: instead of waiting for film renders, **walk through the house on the website with the film's look**.
-That is built (section 8) on the branch `claude/beautiful-hopper-jg2dsk` and waits for the owner's OK to go live.
+That is built (section 8) on the branch `claude/beautiful-hopper-jg2dsk`. On 3 Dec 2026 the owner said to put it
+on the main site, so `main` now carries it.
 
 ## 1. Branches and the live site
 
 | Branch | What | State |
 |---|---|---|
-| `main` | The interactive 3D model, live at **houseplann.vercel.app** (Vercel deploys `main`) | Unchanged since 378b2dc. Push to `main` only with the owner's OK. |
+| `main` | The interactive 3D model, live at **houseplann.vercel.app** (Vercel deploys `main`) | Has the detailed Walk model since 3 Dec 2026 (the owner asked for it). Push to `main` only with the owner's OK. |
 | `film` | `?film` mode in the web app (fixed shots, deterministic seek), `tools/film_capture.cjs`, titles layer `tools/film/titles.html` + `tools/film_titles.cjs`, music `tools/film_music.py` | Its storyboard was **rejected** (see 2) |
 | `blender` | The house rebuilt in Blender (Cycles), restyled, plus this handoff, the design brief and the test renders | Merged into the branch below |
 | `claude/beautiful-hopper-jg2dsk` | Everything in `blender`, plus the first-cut film tools, the new Walk controls and the detailed Walk model with baked light | **Continue here.** Every push gets a Vercel preview address. |
@@ -148,7 +149,7 @@ the longer end. The scene used about 2 GB of memory on the CPU, so it should fit
    - **Delivery:** the film goes to the owner as a file, not into this public repo.
 4. **Website**: the new look is in Walk (section 8). Still to do there:
    - the owner tries the preview on a real phone (speed and loading were only checked in a software browser);
-   - merge to `main` only after the owner says yes;
+   - it is on `main` since 3 Dec 2026; later changes go to `main` only after the owner says yes;
    - style the other rooms in Blender (step 2): the website then gets them by baking again;
    - a night bake, and the detailed model in the 3D view (it needs the walls cut for the floor views).
 
