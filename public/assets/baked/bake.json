@@ -1,0 +1,77 @@
+{
+ "hour": 8.0,
+ "sun": {
+  "direction": [
+   -0.4177580773830414,
+   0.38452965021133423,
+   0.8231738209724426
+  ],
+  "altitude": 22.614543871749177,
+  "light": [
+   17.383800506591797,
+   13.224132537841797,
+   9.81896686553955
+  ],
+  "normal_irradiance": [
+   142.0249882843744,
+   108.04065935097525,
+   80.22058545334302
+  ]
+ },
+ "sky": [
+  1.7487293481826782,
+  3.083702564239502,
+  5.524594306945801
+ ],
+ "vc_range": 16.0,
+ "light": {
+  "low": 0.012,
+  "stops": 10.380821783940931
+ },
+ "lightmaps": {
+  "lm_a": {
+   "file": "lm_a.webp",
+   "small": "lm_a_s.webp",
+   "size": 2048
+  },
+  "lm_b": {
+   "file": "lm_b.webp",
+   "small": "lm_b_s.webp",
+   "size": 2048
+  },
+  "lm_c": {
+   "file": "lm_c.webp",
+   "small": "lm_c_s.webp",
+   "size": 1024
+  },
+  "lm_d": {
+   "file": "lm_d.webp",
+   "small": "lm_d_s.webp",
+   "size": 2048
+  }
+ },
+ "materials": {
+  "sheer voile": "sheer",
+  "fern_02": "cutout",
+  "calathea_orbifolia_01": "cutout",
+  "glass": "glass",
+  "water": "water",
+  "LED strip 3000K": "lamp",
+  "spot lens": "lamp",
+  "opal globe": "lamp",
+  "bulb": "lamp",
+  "spot lens.001": "lamp",
+  "bulb.001": "lamp",
+  "bulb.002": "lamp",
+  "spot lens.002": "lamp",
+  "headlamp": "lamp",
+  "tail": "lamp",
+  "soffit lens": "lamp",
+  "periwinkle_plant": "cutout",
+  "shrub_sorrel_01": "cutout",
+  "shrub_04": "cutout",
+  "island_tree_02_leaves": "cutout",
+  "shrub_03": "cutout"
+ },
+ "triangles": 443240
+}

@@ -13,6 +13,7 @@ import { buildFixtures } from './fixtures.js';
 import { buildFurniture } from './furniture.js';
 import { buildEnvironment } from './env.js';
 import { createWalk } from './walk.js';
+import { createBaked } from './baked.js';
 import { pointInPoly } from './geom.js';
 
 const app = document.getElementById('app');
@@ -97,6 +98,10 @@ for (const k of ['gf', 'ff']) {
 // ---------------------------------------------------------------- state + UI
 const state = { floor: 'all', view: 'orbit', labels: true, roof: true, furniture: true, night: false, hq: !coarse };
 const walk = createWalk(camera, renderer.domElement, plan, colliders, { scene, onExit: () => setView('orbit') });
+// the detailed model with baked light, shown in Walk by day; it loads the first time Walk is opened
+const baked = createBaked({ scene, renderer, plan, coarse });
+const wload = document.getElementById('wload');
+baked.onProgress((p) => { wload.textContent = `Loading the detailed rooms… ${Math.round(p * 100)} %`; });
 
 // dollhouse cut: when one floor is shown, everything above ~8 ft over that floor is cut away
 const cut = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
@@ -124,6 +129,14 @@ function apply() {
   document.querySelectorAll('[data-toggle]').forEach((b) => b.classList.toggle('on', !!state[b.dataset.toggle]));
   document.getElementById('walkhud').hidden = !walking;
   document.body.classList.toggle('walking', walking);
+  // Walk by day: the detailed model replaces the simple one as soon as it has loaded
+  const detailed = walking && !state.night && baked.ready;
+  if (!detailed) baked.show(false);
+  root.visible = !detailed;
+  env.surroundings.visible = !detailed;
+  env.sun.visible = !detailed;
+  if (detailed) { baked.show(true); baked.update(0, camera, true); }
+  wload.hidden = !(walking && !state.night && baked.status === 'loading');
 }
 
 function setFloor(f) {
@@ -142,6 +155,7 @@ function setView(v) {
   if (v === 'walk') {
     if (state.floor === 'all') state.floor = 'gf';
     walk.enter(state.floor === 'ff' ? 'ff' : 'gf');
+    if (baked.status === 'idle') baked.load().then(apply, apply);
   }
   controls.enabled = v === 'orbit';
   resize();
@@ -227,12 +241,14 @@ renderer.setAnimationLoop(() => {
   if (M.water.normalMap) M.water.normalMap.offset.x += dt * 0.01, M.water.normalMap.offset.y += dt * 0.006;
   if (state.view === 'walk') walk.update(dt); else if (state.view === 'orbit') controls.update();
   const cam = state.view === 'plan' ? ortho : camera;
-  if (state.hq && cam === camera) composer.render(); else renderer.render(scene, cam);
+  baked.update(dt, camera);
+  // the detailed model has its corner shadows baked in, so it skips the ambient-occlusion pass
+  if (state.hq && cam === camera && !baked.shown) composer.render(); else renderer.render(scene, cam);
   labelRenderer.render(scene, cam);
 });
 
 window.__app = { THREE, scene, camera, ortho, controls, renderer, plan, floors, state, setFloor, setView, setNight, apply, env, M, walk,
-  composer, gtao, furniture, colliders, nightLights, fill };
+  composer, gtao, furniture, colliders, nightLights, fill, baked, root };
 
 // film mode (?film): a scripted camera rendered frame by frame for the walkthrough video
 if (new URLSearchParams(location.search).has('film')) {

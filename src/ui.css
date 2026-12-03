@@ -77,3 +77,7 @@ body.walking.freelook #app canvas { cursor: none; }
 }
 
 body.film #title, body.film #bar, body.film #info, body.film #walkhud, body.film #labels { display: none !important; }
+
+/* the detailed model is still coming down */
+#wload { position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); padding: 7px 13px; border-radius: 9px;
+  background: rgba(20, 18, 15, 0.62); color: #fff; font-size: 12.5px; white-space: nowrap; pointer-events: none; }
