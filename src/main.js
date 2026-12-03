@@ -17,14 +17,35 @@ import { createBaked } from './baked.js';
 import { pointInPoly } from './geom.js';
 
 const app = document.getElementById('app');
-const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: true });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+const query = new URLSearchParams(location.search);
+// a film frame or a test reads the picture back from the canvas; everyone else gets the quicker kind of canvas
+const scripted = query.has('film') || !!navigator.webdriver;
+// What draws the picture. A browser with graphics acceleration switched off (or a computer without a usable
+// graphics chip) draws with the processor, many times more slowly: it gets a lighter picture (?lite=1 or 0 forces it).
+const graphics = (() => {
+  try {
+    const gl = document.createElement('canvas').getContext('webgl');
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const name = String(ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : '');
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return name;
+  } catch { return ''; }
+})();
+const software = /swiftshader|llvmpipe|softpipe|software|basic render/i.test(graphics);
+const lite = query.has('lite') ? query.get('lite') !== '0' : software && !scripted;
+const renderer = new THREE.WebGLRenderer({ antialias: !lite, powerPreference: 'high-performance', preserveDrawingBuffer: scripted });
+const FULL = lite ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+renderer.setPixelRatio(FULL);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 0.95;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+// The house stands still, so the sun's shadows are drawn again only when something changes (apply() asks for it),
+// and twice a second besides for whatever loads late. Drawing them on every frame cost as much as the picture.
+renderer.shadowMap.autoUpdate = false;
+renderer.shadowMap.needsUpdate = true;
 app.appendChild(renderer.domElement);
 setAnisotropy(Math.min(8, renderer.capabilities.getMaxAnisotropy()));
 
@@ -95,11 +116,64 @@ for (const k of ['gf', 'ff']) {
   }
 }
 
+// ---------------------------------------------------------------- staying smooth on a slower computer
+// When frames come slowly the picture is drawn with fewer pixels (a little softer, much quicker); when there is
+// time to spare it goes back up. Press P for a readout. ?pace=0 keeps full sharpness, as do tests and the film.
+const pace = (() => {
+  const on = query.has('pace') ? query.get('pace') !== '0' : !scripted;
+  const SLOW = 42, QUICK = 57;               // frames a second: below SLOW go down, above QUICK try going up
+  let ratio = FULL, times = [], sum = 0, hold = 2, fps = 0;
+  let lowered = null;                        // { from, fps }: the last step down, to see whether it helped
+  let trial = null;                          // the sharpness before a step up that is on trial
+  let stuck = false;                         // fewer pixels did not help (the slow part is elsewhere): stop lowering
+  let wait = 0, backoff = 15000;             // no step up before `wait` (ms); longer after each one that failed
+  const el = document.getElementById('fps');
+  // the graphics chip's name without the browser's wrapping, e.g. "Intel(R) UHD Graphics 620"
+  const chip = software ? 'drawn by the processor (no graphics acceleration)'
+    : (graphics.replace(/^ANGLE \((?:[^,]*, )?/, '').replace(/ (Direct3D|OpenGL|Vulkan|Metal|\(0x).*$/, '').replace(/\)$/, '') || 'graphics unknown').slice(0, 60);
+  const set = (r) => { ratio = r; renderer.setPixelRatio(r); composer.setPixelRatio(r); };
+  const settle = (s) => { hold = Math.max(hold, s); times = []; sum = 0; lowered = trial = null; stuck = false; };
+  addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 'p' && !e.ctrlKey && !e.metaKey && !e.altKey) el.hidden = !el.hidden; });
+  function frame(dt) {
+    if (dt > 2 || document.hidden) { settle(0.5); return; }                 // the tab was away
+    if (hold > 0) { hold -= dt; return; }
+    times.push(dt); sum += dt;
+    if (sum < 1 && times.length < 90) return;
+    // the middle frame time: one long frame (a picture arriving, a program being built) does not count
+    times.sort((a, b) => a - b);
+    fps = 1 / times[times.length >> 1];
+    times = []; sum = 0;
+    if (!el.hidden) el.textContent = `${Math.round(fps)} frames a second · ${Math.round((ratio / FULL) * 100)} % sharpness · ${chip}`;
+    if (!on) return;
+    const now = performance.now(), least = Math.min(FULL, Math.max(0.5, 400 / innerHeight));   // never under about 400 lines
+    if (trial != null) {                     // a step up stays only if the frames still come quickly
+      const before = trial; trial = null;
+      if (fps < 50) { set(before); wait = now + backoff; backoff = Math.min(backoff * 2, 120000); hold = 0.5; return; }
+      backoff = 15000;
+    }
+    if (lowered) {                           // a step down stays only if it bought something
+      const was = lowered; lowered = null;
+      if (fps < was.fps * 1.08) { set(was.from); stuck = true; hold = 0.5; return; }
+    }
+    if (fps < SLOW && !stuck && ratio > least * 1.02) {
+      // the time for a frame goes roughly with the number of pixels: aim a little above 60 frames a second
+      lowered = { from: ratio, fps };
+      set(Math.max(least, ratio * Math.min(0.9, Math.max(0.55, Math.sqrt(fps / 64)))));
+      wait = now + 8000; hold = 0.5;
+    } else if (fps > QUICK && ratio < FULL * 0.99 && now > wait) {
+      trial = ratio;
+      set(Math.min(FULL, ratio * 1.15));
+      hold = 0.5;
+    }
+  }
+  return { frame, settle, get ratio() { return ratio; }, get fps() { return fps; }, get on() { return on; } };
+})();
+
 // ---------------------------------------------------------------- state + UI
-const state = { floor: 'all', view: 'orbit', labels: true, roof: true, furniture: true, night: false, hq: !coarse };
+const state = { floor: 'all', view: 'orbit', labels: true, roof: true, furniture: true, night: false, hq: !coarse && !lite };
 const walk = createWalk(camera, renderer.domElement, plan, colliders, { scene, onExit: () => setView('orbit') });
 // the detailed model with baked light, shown in Walk by day; it loads the first time Walk is opened
-const baked = createBaked({ scene, renderer, plan, coarse });
+const baked = createBaked({ scene, renderer, plan, coarse: coarse || lite });
 const wload = document.getElementById('wload');
 baked.onProgress((p) => { wload.textContent = `Loading the detailed rooms… ${Math.round(p * 100)} %`; });
 
@@ -109,8 +183,9 @@ renderer.localClippingEnabled = false;
 for (const m of [M.plaster, M.paint, M.paintWarm, M.stone, M.teak, M.teakClad, M.bathWall, M.coping, M.ceiling, M.white, M.frame])
   m.side = THREE.DoubleSide;
 
-// On a phone the simple model's pictures and shadow map are freed while the detailed model shows (two full sets
-// can be more than a phone's graphics memory holds); three.js loads them again when the simple model is next drawn.
+// The simple model's pictures and shadow map are freed while the detailed model shows (two full sets can be more
+// than a phone's or an older computer's graphics memory holds); three.js loads them again when the simple model is
+// next drawn.
 let simpleFreed = false;
 function freeSimple() {
   const seen = new Set();
@@ -129,6 +204,7 @@ function freeSimple() {
 
 function apply() {
   const f = state.floor;
+  renderer.shadowMap.needsUpdate = true;
   const cutY = f === 'gf' ? plan.levels.gf + 7.8 : f === 'ff' ? plan.levels.ff + 7.8 : null;
   cut.constant = cutY ?? 0;
   renderer.clippingPlanes = cutY != null && state.view === 'orbit' ? [cut] : [];
@@ -154,7 +230,7 @@ function apply() {
   env.surroundings.visible = !detailed;
   env.sun.visible = !detailed;
   if (detailed) { baked.show(true); baked.update(0, camera, true); }
-  if (detailed && coarse && !simpleFreed) freeSimple();
+  if (detailed && !simpleFreed) freeSimple();
   simpleFreed = detailed;
   wload.hidden = !(walking && !state.night && baked.status === 'loading');
 }
@@ -168,13 +244,21 @@ function setFloor(f) {
   apply();
 }
 
+let toldSlow = false;
 function setView(v) {
   if (state.view === 'walk' && v !== 'walk') walk.exit();
   state.view = v;
+  pace.settle(1.5);
   if (v === 'plan' && state.floor === 'all') state.floor = 'gf';
   if (v === 'walk') {
     if (state.floor === 'all') state.floor = 'gf';
     walk.enter(state.floor === 'ff' ? 'ff' : 'gf');
+    if (software && !scripted && !toldSlow) {
+      toldSlow = true;
+      const el = document.getElementById('wsoft');
+      el.hidden = false;
+      setTimeout(() => { el.hidden = true; }, 20000);
+    }
     if (baked.status === 'idle') baked.load().then(apply, apply);
   }
   controls.enabled = v === 'orbit';
@@ -256,10 +340,14 @@ resize();
 apply();
 
 const clock = new THREE.Clock();
+let shadowClock = 0;
 renderer.setAnimationLoop(() => {
-  const dt = Math.min(clock.getDelta(), 0.05);
+  const real = clock.getDelta(), dt = Math.min(real, 0.05);
+  pace.frame(real);
+  if ((shadowClock += real) > 0.5) { shadowClock = 0; renderer.shadowMap.needsUpdate = true; }
   if (M.water.normalMap) M.water.normalMap.offset.x += dt * 0.01, M.water.normalMap.offset.y += dt * 0.006;
-  if (state.view === 'walk') walk.update(dt); else if (state.view === 'orbit') controls.update();
+  // walking takes the real time, so that a slow frame rate does not make you walk slowly
+  if (state.view === 'walk') walk.update(real); else if (state.view === 'orbit') controls.update();
   const cam = state.view === 'plan' ? ortho : camera;
   baked.update(dt, camera);
   // the detailed model has its corner shadows baked in, so it skips the ambient-occlusion pass
@@ -268,10 +356,10 @@ renderer.setAnimationLoop(() => {
 });
 
 window.__app = { THREE, scene, camera, ortho, controls, renderer, plan, floors, state, setFloor, setView, setNight, apply, env, M, walk,
-  composer, gtao, furniture, colliders, nightLights, fill, baked, root };
+  composer, gtao, furniture, colliders, nightLights, fill, baked, root, pace, graphics, lite };
 
 // film mode (?film): a scripted camera rendered frame by frame for the walkthrough video
-if (new URLSearchParams(location.search).has('film')) {
+if (query.has('film')) {
   const { setupFilm } = await import('./film.js');
   setupFilm(window.__app);
 }

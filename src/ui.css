@@ -37,6 +37,8 @@ body.walking.freelook #app canvas { cursor: none; }
 #walkhud button { border: 1px solid var(--line); background: var(--paper); color: var(--ink); font: inherit; font-size: 13px;
   padding: 8px 12px; border-radius: 9px; cursor: pointer; backdrop-filter: blur(6px); box-shadow: 0 4px 16px rgba(0,0,0,0.10); }
 #walkhud button.on { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+/* no blur behind the Walk panels: over a moving picture the browser would redo it on every frame */
+#walkhud button, #wroom, #wmap, #whelp, #wnote { backdrop-filter: none !important; }
 #wtop { position: absolute; left: 14px; top: 14px; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
 #wroom { padding: 7px 12px; border-radius: 9px; background: rgba(20, 18, 15, 0.62); color: #fff; font-size: 13px;
   backdrop-filter: blur(6px); }
@@ -51,12 +53,21 @@ body.walking.freelook #app canvas { cursor: none; }
   background: rgba(20, 18, 15, 0.78); color: #fff; font-size: 13px; line-height: 1.7; text-align: center;
   backdrop-filter: blur(6px); max-width: calc(100vw - 28px); }
 #whelp b { font-weight: 650; }
+/* the mouse is captured: a dot marks the middle of the view (a click walks to the spot under it) */
+#wcross { position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%;
+  background: rgba(255,255,255,0.9); box-shadow: 0 0 0 1.5px rgba(0,0,0,0.35); display: none; }
+body.freelook #wcross { display: block; }
+#wnote { position: absolute; left: 50%; top: 16px; transform: translateX(-50%); padding: 6px 12px; border-radius: 9px;
+  background: rgba(20, 18, 15, 0.62); color: #fff; font-size: 12.5px; white-space: nowrap; backdrop-filter: blur(6px); }
 #pad { position: absolute; left: 26px; bottom: 34px; width: 120px; height: 120px; border-radius: 50%; display: none;
   background: rgba(255,255,255,0.16); border: 1.5px solid rgba(255,255,255,0.55); touch-action: none; pointer-events: none !important; }
 #pad.held { background: rgba(255,255,255,0.28); }
 #stick { position: absolute; left: 40px; top: 40px; width: 40px; height: 40px; border-radius: 50%; background: rgba(255,255,255,0.85);
   box-shadow: 0 2px 8px rgba(0,0,0,0.25); }
 @media (pointer: coarse) { #pad { display: block; } #wfree { display: none; } }
+/* P shows it: the frame rate, and how sharp the picture is being drawn to keep that rate */
+#fps { position: fixed; left: 12px; bottom: 10px; padding: 4px 9px; border-radius: 7px; background: rgba(20, 18, 15, 0.7);
+  color: #fff; font-size: 12px; font-variant-numeric: tabular-nums; pointer-events: none; z-index: 5; }
 #loading { position: fixed; inset: 0; display: grid; place-items: center; background: #e9e4dc; font-size: 15px; color: #6b5d4f;
   transition: opacity 0.6s; }
 #loading.done { opacity: 0; pointer-events: none; }
@@ -79,5 +90,8 @@ body.walking.freelook #app canvas { cursor: none; }
 body.film #title, body.film #bar, body.film #info, body.film #walkhud, body.film #labels { display: none !important; }
 
 /* the detailed model is still coming down */
+#wsoft { position: absolute; left: 50%; top: 52px; transform: translateX(-50%); padding: 9px 14px; border-radius: 10px;
+  background: rgba(120, 60, 20, 0.9); color: #fff; font-size: 13px; line-height: 1.5; text-align: center;
+  max-width: min(560px, calc(100vw - 28px)); }
 #wload { position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); padding: 7px 13px; border-radius: 9px;
   background: rgba(20, 18, 15, 0.62); color: #fff; font-size: 12.5px; white-space: nowrap; pointer-events: none; }

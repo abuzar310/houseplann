@@ -43,14 +43,18 @@
       <div id="wfloors">
         <button data-wfloor="gf">Ground</button>
         <button data-wfloor="ff">First</button>
-        <button id="wfree">Free look (F)</button>
+        <button id="wfree">Mouse look (F)</button>
         <button id="whelpbtn" title="How to move">?</button>
       </div>
     </div>
+    <div id="wcross"></div>
+    <div id="wnote" hidden></div>
     <div id="whelp" hidden></div>
     <div id="wload" hidden>Loading the detailed rooms…</div>
+    <div id="wsoft" hidden>This browser is drawing without the graphics chip, so Walk is slow here. In the browser's settings, turn on <b>graphics (hardware) acceleration</b>, then restart the browser.</div>
     <div id="pad"><div id="stick"></div></div>
   </div>
+  <div id="fps" hidden></div>
   <div id="loading">Loading the house…</div>
   <script type="module" src="./src/main.js"></script>
 </body>

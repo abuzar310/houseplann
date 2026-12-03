@@ -10,13 +10,15 @@ have taken weeks. The film will be made later on a laptop with a GPU.
 **Since then (2-3 Dec 2026):** a first-cut film was rendered on the processor (section 4), and the owner changed
 direction: instead of waiting for film renders, **walk through the house on the website with the film's look**.
 That is built (section 8) on the branch `claude/beautiful-hopper-jg2dsk`. On 3 Dec 2026 the owner said to put it
-on the main site, so `main` now carries it.
+on the main site, so `main` now carries it. The owner then tried it on a computer: it loaded, but walking was slow,
+and they asked for game-style controls. Both are answered in section 8, "Walk controls and speed"; the speed part
+is not yet confirmed on the owner's computer.
 
 ## 1. Branches and the live site
 
 | Branch | What | State |
 |---|---|---|
-| `main` | The interactive 3D model, live at **houseplann.vercel.app** (Vercel deploys `main`) | Has the detailed Walk model since 3 Dec 2026 (the owner asked for it). Push to `main` only with the owner's OK. |
+| `main` | The interactive 3D model, live at **houseplann.vercel.app** (Vercel deploys `main`) | Has the detailed Walk model since 3 Dec 2026 (the owner asked for it), and the game-style controls and speed measures (the owner tests on the main site and asked for them). Push to `main` only with the owner's OK. |
 | `film` | `?film` mode in the web app (fixed shots, deterministic seek), `tools/film_capture.cjs`, titles layer `tools/film/titles.html` + `tools/film_titles.cjs`, music `tools/film_music.py` | Its storyboard was **rejected** (see 2) |
 | `blender` | The house rebuilt in Blender (Cycles), restyled, plus this handoff, the design brief and the test renders | Merged into the branch below |
 | `claude/beautiful-hopper-jg2dsk` | Everything in `blender`, plus the first-cut film tools, the new Walk controls and the detailed Walk model with baked light | **Continue here.** Every push gets a Vercel preview address. |
@@ -45,6 +47,10 @@ on the main site, so `main` now carries it.
    of website, a walk through WASD where I can see by walking", and "need to improve the UX/UI of walk". Both are
    done on the work branch: the Walk controls (tap the floor, the map, two-finger touch) and the detailed model
    (section 8).
+8. **After trying it on the main site** (3 Dec): "it loads but walking is slow on my pc and add proper like
+   minecraft type space jump and to see 360 mouse and more". Done the same day (section 8, "Walk controls and
+   speed"): the mouse is captured and looks all round, Space jumps, Shift runs, and the picture is drawn with
+   fewer pixels when the frame rate drops. Which graphics chip the owner's computer has is not known.
 
 ## 3. What exists (renders in `docs/film/media/`)
 
@@ -148,7 +154,9 @@ the longer end. The scene used about 2 GB of memory on the CPU, so it should fit
    - **Sound:** -14 LUFS.
    - **Delivery:** the film goes to the owner as a file, not into this public repo.
 4. **Website**: the new look is in Walk (section 8). Still to do there:
-   - the owner tries the preview on a real phone (speed and loading were only checked in a software browser);
+   - the owner tries it on a real phone (speed and loading were only checked in a software browser);
+   - the owner says whether Walk is now smooth on their computer. If not, ask them to press **P** in Walk and
+     read out the line at the bottom left (frame rate, sharpness, graphics chip);
    - it is on `main` since 3 Dec 2026; later changes go to `main` only after the owner says yes;
    - style the other rooms in Blender (step 2): the website then gets them by baking again;
    - a night bake, and the detailed model in the 3D view (it needs the walls cut for the floor views).
@@ -204,6 +212,11 @@ the commands; this is what a person continuing the work needs to know.
     texels just inside it (`trim`).
 - A surface that folds over itself shows as a hole in a browser, which draws one side only. The hedges did
   (long thin cells pushed about by a displacement); they now have cells of about 15 cm.
+- The square holes that stayed in the front hedge had another cause. The export used to delete faces that no
+  camera position could see. It tested points on a flat stand-in of each face; on a warped hedge face those
+  points lay behind the face itself, so the face counted as hidden and was deleted. The step also gave a
+  different result on every run. It is removed (second bake of 3 Dec): two exports of the same scene are now
+  identical, which `--reuse` needs.
 - The sky photo has a sun of its own. `src/env.js` turns the sky picture and the sky light about the vertical so
   that this sun stands on the compass bearing of the model's sun; before, the sky was brightest in the north-east
   while the shadows said south-east.
@@ -219,7 +232,36 @@ the commands; this is what a person continuing the work needs to know.
   turns a reading into an exposure and a white balance (`readRooms`); the two anchors, a lamp-lit room and open
   sunlight, were set by eye against the film's frames.
 
-**Measured (4-core Xeon, no graphics card), bake of 3 Dec 2026:** 63 minutes for the whole bake at 192 samples
-(ground floor 19 min, first floor and roof 15 min, furniture 11 min, per-vertex light 13 min, the rest is setup).
-The download is 9.7 MB on a computer and 8.8 MB on a phone (the model is 8.2 MB of that). In a software browser it
-loads in about 27 s and draws 154 batches, about 386 000 triangles.
+**Measured (4-core Xeon, no graphics card), first bake of 3 Dec 2026:** 63 minutes for the whole bake at 192
+samples (ground floor 19 min, first floor and roof 15 min, furniture 11 min, per-vertex light 13 min, the rest is
+setup). The second bake that day reused the per-vertex light with `--reuse` and took 46 minutes.
+The download is 9.5 MB on a computer and 8.8 MB on a phone (the model is 8.2 MB of that). In a software browser it
+loads in about 30 s and draws about 145 batches and 360 000 triangles in a typical view.
+
+### Walk controls and speed (3 Dec 2026, after the owner tried it)
+The owner's words: "it loads but walking is slow on my pc and add proper like minecraft type space jump and to see
+360 mouse and more". `README.md` lists the keys. What is behind them:
+
+- **Mouse:** `src/walk.js` asks the browser to capture the mouse (pointer lock) when Walk opens and on a click on
+  the view. Esc frees it; that is the browser's doing and cannot be changed. If the browser refuses a click's
+  request, that click walks to its spot instead, as it did before.
+- **Jump:** a height above the floor (`air`) on top of the floor-following that was there, so the stair and the
+  room levels work as before. 1.9 ft high: the eye stays under an 8 ft door head.
+- **Speed of walking:** 8.5 ft/s, 14.9 with Shift (it was 6.5 and 11.7). The main loop used to cap a frame at
+  0.05 s, so below 20 frames a second you walked slower than the clock. Now `walk.update` takes the real time and
+  walks it in steps of at most 1/50 s: measured 7.8 ft in the first second at 60, 10 and 5 frames a second alike,
+  and a run into a wall stops at the same place.
+- **Frame rate** (`pace` in `src/main.js`): the middle frame time of each second decides. Under 42 frames a
+  second the pixel ratio goes down (to about 400 lines at least); above 57 it tries one step up and keeps it only
+  if the rate holds. A step down that buys less than 8 % is taken back (the slow part is then not the pixels).
+- **Less work per frame:** the sun's shadow maps are drawn on change and twice a second, not every frame (they
+  were the biggest cost before the detailed model has loaded, and in the 3D view); the canvas no longer keeps its
+  picture between frames except for tests and the film; no blur behind the Walk panels; the simple model's
+  pictures are freed while the detailed one shows, on every device.
+- **No graphics acceleration:** the name of the graphics chip is read at start. A software renderer gets no
+  edge smoothing, pixel ratio 1, the half-size lightmaps, a 2048 shadow map, and a note in Walk. In the software
+  browser here this took the living room from about 1 to about 3 frames a second at 1280 × 720.
+- **Not done:** fewer triangles or cheaper materials for slow chips. Timing in the software browser says little
+  about a real chip, so wait for the owner's readout (the **P** key) before doing more.
+- **Seen while testing:** with the mouse you can now look nearly straight up. A few hairlines one pixel wide show
+  at wall and ceiling joints (the sky behind a joint between two boxes that only touch).

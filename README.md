@@ -17,19 +17,34 @@ architect's approved plans, "GF PLAN OPT 01" and "FF PLAN OPT 01" (Vinay Consult
   - **Plan:** a top view like the drawing, with every room's size.
   - **Walk:** go through at eye height and use the stair. By day, Walk shows the detailed model (it loads when
     you first open Walk; a line at the bottom shows the progress).
-    - Computer: W A S D or the arrow keys to move (Shift: faster), drag to look, F for free look with the mouse.
-    - Phone: left thumb to move, drag with another finger to look.
-    - Both: tap or click the floor to walk there; tap a room on the small map to jump to it; **Ground** and
-      **First** switch floors; the room's name shows at the top left.
+    - Computer, as in a game: the mouse looks around (it is captured when you open Walk; **Esc** frees it, a
+      click on the view takes it back). W A S D or the arrow keys move, **Shift** runs, **Space** jumps,
+      **C** crouches. A click walks to the spot in the middle of the view. **1** and **2** go to the ground and
+      the first floor; **[** and **]** make the mouse slower or faster.
+    - Computer, with the mouse free: drag to look, and use the map and the buttons.
+    - Phone: left thumb to move, drag with another finger to look, tap the floor to walk there.
+    - Both: tap a room on the small map to jump to it; **Ground** and **First** switch floors; the room's name
+      shows at the top left.
 - **Labels, Roof, Furniture:** show or hide each. **Night:** the house lit at night.
 - **HD:** soft shadows in corners. It is on by default on a computer and off on a phone.
 - Click a floor to see that room's size and area.
 
 Tested with a scripted walk: ground floor, up the stair (landing at 7'-6"), first floor, and back down, with no jumps.
-The walk controls were also driven in a desktop browser and in a phone-sized touch browser (two fingers at once,
-tap to walk, the map).
-The screenshots were rendered in a software browser, so speed on a phone is still to be confirmed on a real phone.
+The walk controls were also driven in a desktop browser (mouse capture, keys, jump, the buttons) and in a
+phone-sized touch browser (two fingers at once, tap to walk, the map).
+The screenshots were rendered in a software browser, so speed is still to be confirmed on a real computer and a
+real phone.
 On phones the corner shadows are off and the night view lights only the floors in view.
+
+### Staying smooth on a slower computer
+- **Fewer pixels when needed:** when frames come slower than about 40 a second, the picture is drawn with fewer
+  pixels (softer, quicker), down to about 400 lines; when there is time to spare it goes back up.
+- **Same walking speed at any frame rate:** a slow frame is walked in several short steps.
+- **Shadows drawn on change:** the sun's shadows are drawn again only when something changes, not on every frame.
+- **No graphics acceleration:** a browser that draws with the processor gets a lighter picture (no edge smoothing,
+  smaller light pictures) and a note in Walk that says how to switch acceleration on.
+- **P** shows the frame rate, the sharpness in use and the name of the graphics chip.
+- Address options: `?pace=0` keeps full sharpness; `?lite=1` or `?lite=0` forces the lighter picture on or off.
 
 ## The detailed model in Walk
 A browser cannot trace light the way a film renderer does. So the light is worked out once, in Blender (Cycles), and
@@ -65,7 +80,8 @@ Two options on the Blender line:
 Limits, as of 3 Dec 2026:
 - Day only. With **Night** on, Walk shows the simple model.
 - 3D and Plan still show the simple model, because they cut the walls and hide floors.
-- It was tested in a software browser at computer and phone sizes, not yet on a real phone.
+- It was tested in a software browser at computer and phone sizes, not yet on a real phone. On the owner's
+  computer it loaded but walked slowly (3 Dec 2026); the speed measures above answer that and are not yet confirmed there.
 
 ## Where the geometry comes from
 The plan PDFs are AutoCAD vector plots. `tools/extract_plan.py` reads their lines directly instead of tracing a
@@ -141,7 +157,7 @@ Assets (CC0 textures, sky and models from Poly Haven, plus teak texture from Abu
   the pebble court, the indoor garden and the planter.
 - `src/furniture.js`: the furniture.
 - `src/env.js`: the sky, the sun, the road and the compound.
-- `src/walk.js`: walking.
+- `src/walk.js`: walking: the controls, the walls that stop you, the stair, the map.
 - `src/baked.js`: the detailed model in Walk: loading, the stored light in the shader, the live sun, the camera
   settings per room.
 - `src/materials.js`, `src/geom.js`: materials and geometry helpers.

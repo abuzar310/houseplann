@@ -1,6 +1,8 @@
 // Walk through the house at eye height.
-//   Computer: W A S D or the arrows to move (Shift: faster), drag to look, click the floor to walk there,
-//             F for free look with the mouse (Esc gives the mouse back).
+//   Computer: the mouse looks around (it is captured, as in a game: Esc frees it, a click takes it back),
+//             W A S D or the arrows move, Shift runs, Space jumps, C crouches, a click walks to the spot you look at,
+//             1 and 2 go to the ground and the first floor, [ and ] make the mouse slower or faster.
+//             With the mouse free you can still drag to look, and use the map and the buttons.
 //   Phone:    left thumb to move, drag to look, tap the floor to walk there.
 //   Both:     tap a room on the map to jump there; the stair takes you between floors.
 // Walls stop you, and you cannot step into the open-to-below areas.
@@ -8,7 +10,11 @@ import * as THREE from 'three';
 import { inRect, pointInPoly } from './geom.js';
 import { stairHeights, GF_ROOM_LEVEL } from './structure.js';
 
-const EYE = 5.3, RADIUS = 0.8, SPEED = 6.5, RUN = 1.8;
+const EYE = 5.3, CROUCH = 3.5, RADIUS = 0.8;      // feet
+const SPEED = 8.5, RUN = 1.75;                     // ft/s, and how much faster with Shift
+const JUMP = 1.9, GRAVITY = 44;                    // jump height (ft: the eye stays under an 8 ft door head), ft/s²
+const STEP = 1 / 50;                               // longest movement step (s): a slow frame is walked in several
+const LOOK = 0.0022;                               // radians per mouse count with the mouse captured
 const FLOOR_NAME = { gf: 'Ground floor', ff: 'First floor', roof: 'Terrace' };
 const OUTSIDE = /yard|parking|sit-out|balcony|porch|pool|court|garden|utility/i;
 
@@ -17,6 +23,8 @@ export function createWalk(camera, dom, plan, colliders, { scene, onExit } = {})
   const [n1] = s.risers;
   const [PW, PD] = plan.plot;
   let active = false, yaw = 0, pitch = 0, footY = L.gf;
+  let air = 0, vy = 0, eye = EYE;           // height above the floor in a jump and its speed; the eye height now
+  let jump = false;                         // Space was pressed since the last frame (a quick tap must not be lost)
   const pos = new THREE.Vector3();
   const vel = new THREE.Vector2();          // smoothed ground speed (x, z), ft/s
   const keys = new Set();
@@ -82,8 +90,19 @@ export function createWalk(camera, dom, plan, colliders, { scene, onExit } = {})
   };
   helpEl.innerHTML = coarse
     ? '<b>Left thumb</b> move<br><b>Drag</b> look around<br><b>Tap the floor</b> walk there<br><b>Map</b> jump to a room'
-    : '<b>W A S D</b> or arrows: move · <b>Shift</b> faster<br><b>Drag</b> look around · <b>F</b> free look<br><b>Click the floor</b> walk there<br><b>Map</b> jump to a room';
+    : '<b>Mouse</b> look around · <b>Esc</b> frees the mouse, a click takes it back<br>'
+      + '<b>W A S D</b> or arrows: move · <b>Shift</b> run · <b>Space</b> jump · <b>C</b> crouch<br>'
+      + '<b>Click</b> walk to the spot you look at · <b>1</b> <b>2</b> ground or first floor<br>'
+      + '<b>[</b> <b>]</b> slower or faster mouse · <b>Map</b> (mouse free) jump to a room';
+  // a short line at the top: `hint` stays until it is changed, `say` shows for a moment
+  const noteEl = $('wnote');
+  let noteTimer = 0, standing = '';
+  const note = (t) => { noteEl.textContent = t; noteEl.hidden = !t; };
+  const hint = (t) => { standing = t; clearTimeout(noteTimer); note(t); };
+  const say = (t) => { clearTimeout(noteTimer); note(t); noteTimer = setTimeout(() => note(standing), 1600); };
   $('wexit').addEventListener('click', () => onExit?.());
+  // a button that keeps the focus would be pressed again by Space
+  hud.addEventListener('click', (e) => e.target.closest('button')?.blur());
   $('whelpbtn').addEventListener('click', () => showHelp(helpEl.hidden));
   hud.querySelectorAll('[data-wfloor]').forEach((b) => b.addEventListener('click', () => go(b.dataset.wfloor)));
   const used = () => { if (!helpEl.hidden) showHelp(false); };
@@ -154,7 +173,25 @@ export function createWalk(camera, dom, plan, colliders, { scene, onExit } = {})
   }
 
   // ---------------------------------------------------------------- looking and moving
-  const clampPitch = () => { pitch = Math.max(-1.25, Math.min(1.25, pitch)); };
+  const clampPitch = () => { pitch = Math.max(-1.5, Math.min(1.5, pitch)); };
+  // The mouse, captured as in a game (pointer lock): it turns the view without a button held and never reaches
+  // the screen's edge. Esc frees it (the browser does that); a click on the view takes it back.
+  const canLock = !coarse && !!dom.requestPointerLock;
+  const locked = () => document.pointerLockElement === dom;
+  // x, y: the click that asked, if one did. If the browser refuses, that click walks to its spot instead.
+  function capture(x, y) {
+    if (!canLock || locked()) return;
+    const refused = () => { if (x != null && active && !locked()) walkTo(x, y); };
+    try { dom.requestPointerLock()?.catch?.(refused); } catch { refused(); }
+  }
+  let sens = 1;                              // the mouse's speed, kept between visits
+  const setSens = (v, tell) => {
+    sens = Math.min(3, Math.max(0.3, v || 1));
+    if (!tell) return;
+    try { localStorage.setItem('walk-mouse', sens.toFixed(2)); } catch { /* no storage: it lasts for this visit */ }
+    say(`Mouse speed ${Math.round(sens * 100)} %`);
+  };
+  try { setSens(parseFloat(localStorage.getItem('walk-mouse'))); } catch { /* no storage */ }
   const ptr = { move: null, look: null };
   const stickAt = (cx, cy, dx, dy) => {
     padEl.style.left = `${cx - 60}px`; padEl.style.top = `${cy - 60}px`; padEl.style.bottom = 'auto';
@@ -177,11 +214,7 @@ export function createWalk(camera, dom, plan, colliders, { scene, onExit } = {})
   });
   dom.addEventListener('pointermove', (e) => {
     if (!active) return;
-    if (document.pointerLockElement === dom) {
-      yaw -= e.movementX * 0.0022; pitch -= e.movementY * 0.0022; clampPitch();
-      if (ptr.look) ptr.look.moved += Math.abs(e.movementX) + Math.abs(e.movementY);
-      return;
-    }
+    if (locked()) return;                    // the captured mouse is read below
     if (ptr.move && e.pointerId === ptr.move.id) {
       let dx = (e.clientX - ptr.move.x0) / 60, dy = (e.clientY - ptr.move.y0) / 60;
       const l = Math.hypot(dx, dy); if (l > 1) { dx /= l; dy /= l; }
@@ -199,29 +232,48 @@ export function createWalk(camera, dom, plan, colliders, { scene, onExit } = {})
     if (ptr.look && e.pointerId === ptr.look.id) {
       const l = ptr.look; ptr.look = null;
       if (active && e.type === 'pointerup' && l.moved < 8 && performance.now() - l.t < 400) {
-        const locked = document.pointerLockElement === dom;
-        walkTo(locked ? innerWidth / 2 : e.clientX, locked ? innerHeight / 2 : e.clientY);
+        // a click: with the mouse captured, walk to the spot in the middle of the view; with it free, capture it;
+        // a tap on a phone walks to the spot tapped
+        if (locked()) walkTo(innerWidth / 2, innerHeight / 2);
+        else if (canLock && e.pointerType === 'mouse') capture(e.clientX, e.clientY);
+        else walkTo(e.clientX, e.clientY);
       }
     }
   };
   dom.addEventListener('pointerup', release);
   dom.addEventListener('pointercancel', release);
-
-  const freeLook = () => { if (document.pointerLockElement === dom) document.exitPointerLock(); else dom.requestPointerLock?.(); };
-  $('wfree').addEventListener('click', freeLook);
-  document.addEventListener('pointerlockchange', () => {
-    const on = document.pointerLockElement === dom;
-    document.body.classList.toggle('freelook', on);
-    $('wfree').textContent = on ? 'Esc: release the mouse' : 'Free look (F)';
+  document.addEventListener('mousemove', (e) => {
+    if (!active || !locked()) return;
+    // a browser now and then reports one huge jump: each event is held to a turn a hand can make
+    const mx = Math.max(-300, Math.min(300, e.movementX || 0)), my = Math.max(-300, Math.min(300, e.movementY || 0));
+    yaw -= mx * LOOK * sens; pitch -= my * LOOK * sens; clampPitch();
+    if (ptr.look) ptr.look.moved += Math.abs(mx) + Math.abs(my);
   });
+
+  const freeLook = () => { if (locked()) document.exitPointerLock(); else capture(); };
+  const showLock = () => {
+    const on = locked();
+    document.body.classList.toggle('freelook', on);
+    $('wfree').textContent = on ? 'Esc: free the mouse' : 'Mouse look (F)';
+    hint(active && canLock && !on ? 'Click the view to look around with the mouse' : '');
+  };
+  $('wfree').addEventListener('click', freeLook);
+  document.addEventListener('pointerlockchange', showLock);
   addEventListener('keydown', (e) => {
     if (!active || e.target.closest?.('input, textarea')) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;            // a shortcut of the browser's, not a step
     const k = e.key.toLowerCase();
     if (k === 'f') { freeLook(); return; }
+    if (k === '1' || k === '2') { go(k === '1' ? 'gf' : 'ff'); return; }
+    if (k === '[' || k === ']') { setSens(sens * (k === ']' ? 1.15 : 1 / 1.15), true); return; }
     if (k.startsWith('arrow') || k === ' ') e.preventDefault();
+    if (k === ' ' && !e.repeat) jump = true;
     keys.add(k); used();
   });
-  addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
+  addEventListener('keyup', (e) => {
+    if (active && e.key === ' ') e.preventDefault();           // Space must not press a button that has the focus
+    keys.delete(e.key.toLowerCase());
+  });
   addEventListener('blur', () => keys.clear());
 
   // a ring on the floor where a tap is taking you
@@ -250,7 +302,7 @@ export function createWalk(camera, dom, plan, colliders, { scene, onExit } = {})
     marker.position.set(gx, footY + 0.08, gz); marker.visible = true;
   }
 
-  function place(x, z, foot) { pos.set(x, 0, z); footY = foot; vel.set(0, 0); goal = null; marker.visible = false; }
+  function place(x, z, foot) { pos.set(x, 0, z); footY = foot; air = vy = 0; jump = false; vel.set(0, 0); goal = null; marker.visible = false; }
   function go(k) {
     // the foyer facing into the living room (ground) or the walkway over it (first floor)
     if (k === 'ff') { place(34.1, 22, L.ff); yaw = Math.PI; } else { place(47, 28, L.gf); yaw = Math.PI / 2 + 0.25; }
@@ -262,62 +314,81 @@ export function createWalk(camera, dom, plan, colliders, { scene, onExit } = {})
     camera.updateProjectionMatrix();
   }
 
+  const want = new THREE.Vector2();
+  function step(dt, f, r) {
+    const crouch = keys.has('c');
+    want.set(0, 0);
+    if (goal) {
+      const dx = goal.x - pos.x, dz = goal.z - pos.z, dist = Math.hypot(dx, dz);
+      goal.stuck = dist > goal.last - 0.2 * SPEED * dt ? goal.stuck + dt : 0;
+      goal.last = dist;
+      if (dist < 0.3 || goal.stuck > 0.5) { goal = null; marker.visible = false; }
+      else want.set(dx, dz).multiplyScalar(Math.min(SPEED * 1.3, dist * 3 + 1.2) / dist);
+    } else if (f || r) {
+      const mx = -Math.sin(yaw) * f + Math.cos(yaw) * r, mz = -Math.cos(yaw) * f - Math.sin(yaw) * r;
+      want.set(mx, mz);
+      if (want.lengthSq() > 1) want.normalize();
+      want.multiplyScalar(SPEED * (crouch ? 0.5 : keys.has('shift') ? RUN : 1));
+    }
+    vel.lerp(want, Math.min(1, dt * 10));
+    if (vel.lengthSq() < 1e-4 && !want.lengthSq()) vel.set(0, 0);
+    // one axis at a time, so you slide along a wall instead of stopping at it
+    const nx = pos.x + vel.x * dt, nz = pos.z + vel.y * dt;
+    if (vel.x && !blocked(nx, pos.z, footY)) pos.x = nx; else vel.x = 0;
+    if (vel.y && !blocked(pos.x, nz, footY)) pos.z = nz; else vel.y = 0;
+    // floor height: on the stair, the flight nearest your height (ground->first or first->roof); elsewhere
+    // the floor of the storey you are on
+    let y = null;
+    if (onStair(pos.x, pos.z)) {
+      const cands = [stairY(pos.x, pos.z, L.gf), stairY(pos.x, pos.z, L.ff)].filter((v) => v != null);
+      if (cands.length) y = cands.reduce((a, b) => (Math.abs(a - footY) <= Math.abs(b - footY) ? a : b));
+      if (y != null && Math.abs(y - footY) > 2.5) y = null;
+    }
+    if (y == null) y = floorAt(pos.x, pos.z, storeyOf(footY + 0.5));
+    footY += (y - footY) * Math.min(1, dt * 12);
+    // a jump rides on top of the floor's height, so it works on the stair too
+    if (vy || air) {
+      air += vy * dt - 0.5 * GRAVITY * dt * dt; vy -= GRAVITY * dt;
+      if (air <= 0) air = vy = 0;
+    }
+    eye += ((crouch ? CROUCH : EYE) - eye) * Math.min(1, dt * 12);
+  }
+
   return {
     enter(k) {
       active = true;
       go(k === 'ff' ? 'ff' : 'gf');
       fit();
-      roomText = ''; mapKey = '';
+      roomText = ''; mapKey = ''; eye = EYE;
       showHelp(true);
+      document.activeElement?.blur?.();                        // the Walk button: Space is for jumping now
+      capture();                                               // allowed here because a click opened Walk
+      showLock();
     },
     exit() {
       active = false; goal = null; marker.visible = false; keys.clear(); pad.x = pad.y = 0; ptr.move = ptr.look = null; stickRest();
-      if (document.pointerLockElement === dom) document.exitPointerLock();
-      showHelp(false);
+      if (locked()) document.exitPointerLock();
+      showHelp(false); hint('');
       camera.position.set(98, 62, 92); dispatchEvent(new Event('resize'));
     },
     resize: fit,
     update(dt) {
       const f = (keys.has('w') || keys.has('arrowup') ? 1 : 0) - (keys.has('s') || keys.has('arrowdown') ? 1 : 0) - pad.y;
       const r = (keys.has('d') || keys.has('arrowright') ? 1 : 0) - (keys.has('a') || keys.has('arrowleft') ? 1 : 0) + pad.x;
-      const want = new THREE.Vector2();
       if (f || r) { goal = null; marker.visible = false; }
-      if (goal) {
-        const dx = goal.x - pos.x, dz = goal.z - pos.z, dist = Math.hypot(dx, dz);
-        goal.stuck = dist > goal.last - 0.2 * SPEED * dt ? goal.stuck + dt : 0;
-        goal.last = dist;
-        if (dist < 0.3 || goal.stuck > 0.5) { goal = null; marker.visible = false; }
-        else want.set(dx, dz).multiplyScalar(Math.min(SPEED * 1.3, dist * 3 + 1.2) / dist);
-      } else if (f || r) {
-        const mx = -Math.sin(yaw) * f + Math.cos(yaw) * r, mz = -Math.cos(yaw) * f - Math.sin(yaw) * r;
-        want.set(mx, mz);
-        if (want.lengthSq() > 1) want.normalize();
-        want.multiplyScalar(SPEED * (keys.has('shift') ? RUN : 1));
-      }
-      vel.lerp(want, Math.min(1, dt * 10));
-      if (vel.lengthSq() < 1e-4 && !want.lengthSq()) vel.set(0, 0);
-      // one axis at a time, so you slide along a wall instead of stopping at it
-      const nx = pos.x + vel.x * dt, nz = pos.z + vel.y * dt;
-      if (vel.x && !blocked(nx, pos.z, footY)) pos.x = nx; else vel.x = 0;
-      if (vel.y && !blocked(pos.x, nz, footY)) pos.z = nz; else vel.y = 0;
-      // floor height: on the stair, the flight nearest your height (ground->first or first->roof); elsewhere
-      // the floor of the storey you are on
-      let y = null;
-      if (onStair(pos.x, pos.z)) {
-        const cands = [stairY(pos.x, pos.z, L.gf), stairY(pos.x, pos.z, L.ff)].filter((v) => v != null);
-        if (cands.length) y = cands.reduce((a, b) => (Math.abs(a - footY) <= Math.abs(b - footY) ? a : b));
-        if (y != null && Math.abs(y - footY) > 2.5) y = null;
-      }
-      if (y == null) y = floorAt(pos.x, pos.z, storeyOf(footY + 0.5));
-      footY += (y - footY) * Math.min(1, dt * 12);
-      camera.position.set(pos.x, footY + EYE, pos.z);
+      if ((jump || keys.has(' ')) && !air && !vy) vy = Math.sqrt(2 * GRAVITY * JUMP);   // held down: jump again on landing
+      jump = false;
+      // a slow frame is walked in several short steps: you cover the same ground as on a fast computer, and a
+      // long step cannot carry you through a wall
+      for (let left = Math.min(dt, 0.25); left > 1e-5; left -= STEP) step(Math.min(left, STEP), f, r);
+      camera.position.set(pos.x, footY + air + eye, pos.z);
       camera.rotation.set(pitch, yaw, 0, 'YXZ');
       if (marker.visible) { marker.position.y = footY + 0.08; marker.material.opacity = 0.55 + 0.3 * Math.sin(performance.now() / 160); }
       showRoom(dt); drawMap();
     },
     get active() { return active; },
-    get state() { return { x: pos.x, z: pos.z, footY, yaw, pitch, goal: goal && { x: goal.x, z: goal.z } }; },
-    set(x, z, foot, yw) { place(x, z, foot); if (yw != null) yaw = yw; },
+    get state() { return { x: pos.x, z: pos.z, footY, air, eye, yaw, pitch, goal: goal && { x: goal.x, z: goal.z } }; },
+    set(x, z, foot, yw, pt) { place(x, z, foot); if (yw != null) yaw = yw; if (pt != null) { pitch = pt; clampPitch(); } },
     walkTo, go, keys,
   };
 }
