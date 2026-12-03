@@ -1,7 +1,7 @@
 """Export the styled Blender scene as the website's walkable model, with its light baked in.
 
   blender -b --factory-startup --python-exit-code 1 -P tools/blender/export_web.py -- --extra DIR --out DIR \
-      [--furniture furniture.glb] [--size 2048] [--samples 192] [--quick] [--hour 8.0] [--no-bake]
+      [--furniture furniture.glb] [--size 2048] [--samples 192] [--quick] [--hour 8.0] [--no-bake] [--reuse OLD_OUT]
 
 The website cannot trace light as Cycles does, so the light is worked out here once and stored:
   - big, flat things (walls, floors, ceilings, the site, plain furniture) get a second set of UVs and a lightmap
@@ -15,8 +15,13 @@ The film styled only the rooms it showed. --furniture brings in the website's ow
 (tools/web_furniture.cjs makes the file), and every indoor room without a lamp gets a plain ceiling light.
 
 Written to OUT: house.glb (geometry, simple materials, textures), lm_<group>.npy (light, linear, float16, with a
-fourth channel that marks the texels a lit surface uses) and bake.json (sun, sky, ranges, a light-meter reading
-per room). tools/blender/pack_web.py turns those into the files the website loads.
+fourth channel: 1 on a lit texel, 0.5 on a texel of a buried face, 0 in the gaps), vc.npy (the light per vertex)
+and bake.json (sun, sky, ranges, a light-meter reading per room). tools/blender/pack_web.py turns those into the
+files the website loads.
+
+Faces buried in a wall are kept on purpose. Where the corner of one box sits part-way along the edge of the next,
+the browser leaves hairline gaps along that edge; the buried face behind shows through them. pack_web.py gives
+those faces an ordinary amount of light, so the gaps do not read as lines.
 """
 import argparse
 import ctypes
@@ -648,75 +653,6 @@ def bake_target(ob, size):
     return img
 
 
-def drop_unlit_faces(ob, size, weld, samples=16):
-    """A first, rough bake at the final size, with every light on. A face on which not one texel gets any light
-    is enclosed: the slab under the floor finish, the foot of a wall, the insides of boxes that touch. Such
-    faces took almost half of the ground floor's lightmap. They are removed before the real layout is made.
-    Faces too thin to cover a few texels are kept: for them the rough bake says nothing."""
-    lightmap_uv(ob, size, weld=weld, quiet=True)
-    me = ob.data
-    img = bake_target(ob, size)
-    t = bake_pass(ob, {"DIRECT", "INDIRECT"}, "IMAGE_TEXTURES", samples, uv_layer="lm", margin=0)
-    px = np.zeros(size * size * 4, dtype=np.float32)
-    img.pixels.foreach_get(px)
-    bpy.data.images.remove(img)
-    px = px.reshape(size, size, 4)                    # row 0 is v = 0
-    covered = px[..., 3] > 0.5
-    lit = covered & (px[..., :3].sum(axis=2) > 1e-6)
-    near = lit.copy()                                 # a texel beside a lit one counts: err toward keeping
-    for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1)):
-        near |= np.roll(lit, (dy, dx), axis=(0, 1))
-    uv = np.zeros(len(me.loops) * 2, dtype=np.float64)
-    me.uv_layers["lm"].data.foreach_get("uv", uv)
-    uv = uv.reshape(-1, 2) * size - 0.5               # texel centres sit at whole numbers
-    me.calc_loop_triangles()
-    n_tri = len(me.loop_triangles)
-    loops = np.zeros(n_tri * 3, dtype=np.int32)
-    me.loop_triangles.foreach_get("loops", loops)
-    poly = np.zeros(n_tri, dtype=np.int32)
-    me.loop_triangles.foreach_get("polygon_index", poly)
-    tri = uv[loops.reshape(-1, 3)]
-    count = np.zeros(len(me.polygons), dtype=np.int64)       # texels the rough bake covered on this face
-    any_lit = np.zeros(len(me.polygons), dtype=bool)
-    for i in range(n_tri):
-        f = poly[i]
-        if any_lit[f]:
-            continue
-        a, b, c = tri[i]
-        x0, x1 = max(0, int(math.floor(min(a[0], b[0], c[0])))), min(size - 1, int(math.ceil(max(a[0], b[0], c[0]))))
-        y0, y1 = max(0, int(math.floor(min(a[1], b[1], c[1])))), min(size - 1, int(math.ceil(max(a[1], b[1], c[1]))))
-        if x1 < x0 or y1 < y0:
-            continue
-        ys, xs = np.mgrid[y0:y1 + 1, x0:x1 + 1]
-        area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-        if abs(area) < 1e-9:
-            continue
-        sgn = 1.0 if area > 0 else -1.0
-        e0 = ((b[0] - a[0]) * (ys - a[1]) - (b[1] - a[1]) * (xs - a[0])) * sgn
-        e1 = ((c[0] - b[0]) * (ys - b[1]) - (c[1] - b[1]) * (xs - b[0])) * sgn
-        e2 = ((a[0] - c[0]) * (ys - c[1]) - (a[1] - c[1]) * (xs - c[0])) * sgn
-        inside = (e0 >= 0) & (e1 >= 0) & (e2 >= 0)
-        count[f] += int((inside & covered[y0:y1 + 1, x0:x1 + 1]).sum())
-        if (inside & near[y0:y1 + 1, x0:x1 + 1]).any():
-            any_lit[f] = True
-    dead = (count >= 6) & ~any_lit
-    area0 = area_of(ob)
-    if dead.any():
-        bm = bmesh.new()
-        bm.from_mesh(me)
-        bm.faces.ensure_lookup_table()
-        kill = [bm.faces[int(i)] for i in np.nonzero(dead)[0]]
-        bmesh.ops.delete(bm, geom=kill, context="FACES")
-        loose = [v for v in bm.verts if not v.link_faces]
-        if loose:
-            bmesh.ops.delete(bm, geom=loose, context="VERTS")
-        bm.to_mesh(me)
-        me.update()
-        bm.free()
-    say(f"unlit faces {ob.name}: {int(dead.sum())} of {len(dead)} removed, {100 * (1 - area_of(ob) / max(area0, 1e-9)):.0f} % "
-        f"of its area (rough bake {t:.0f} s)")
-
-
 def bake_lightmap(ob, sun, size, samples, out, clean=True, reuse=None):
     """sky + lamps + all bounced light, without the sun's direct light, as a float picture (linear)"""
     sig = signature(ob.data, "lm")
@@ -732,7 +668,7 @@ def bake_lightmap(ob, sun, size, samples, out, clean=True, reuse=None):
             bake_pass(ob, {"DIRECT"}, "IMAGE_TEXTURES", 1, **kw)
             img.pixels.foreach_get(px)
             now = (px.reshape(size, size, 4)[..., 3] > 0.5)[::-1]
-            was = np.load(reuse[0] / f"{ob.name}.npy")[..., 3] > 0.5
+            was = np.load(reuse[0] / f"{ob.name}.npy")[..., 3] > 0.75
             same = was.sum() > 0.3 * now.sum() and (was & now).sum() >= 0.9995 * was.sum()
         if same:
             if reuse[0] != out:
@@ -757,7 +693,9 @@ def bake_lightmap(ob, sun, size, samples, out, clean=True, reuse=None):
     light = spread(light, valid, 8)
     if clean:
         light = spread(denoise(light), valid, 8)
-    np.save(out / f"{ob.name}.npy", np.dstack([light, valid.astype(np.float32)]).astype(np.float16))
+    # fourth channel: 1 on a lit texel, 0.5 on a texel of a face buried in a solid, 0 in the gaps between pieces
+    mark = np.where(valid, 1.0, np.where(used, 0.5, 0.0)).astype(np.float32)
+    np.save(out / f"{ob.name}.npy", np.dstack([light, mark]).astype(np.float16))
     bpy.data.images.remove(img)
     lum = light.mean(axis=2)
     lit = lum[valid]
@@ -1202,8 +1140,6 @@ def main(argv):
     ap.add_argument("--device", default=None)
     ap.add_argument("--furniture", default="", help="furniture.glb from tools/web_furniture.cjs, for the other rooms")
     ap.add_argument("--groups", default="", help="testing: bake only these lightmaps (e.g. lm_a,lm_d), nothing else")
-    ap.add_argument("--drop-unlit", default="lm_a,lm_b,lm_c,lm_d", help="groups whose enclosed faces are found with "
-                    "a rough bake and removed (an empty value: none)")
     ap.add_argument("--reuse", default="", help="an earlier OUT folder: groups whose shape and lightmap layout are "
                     "unchanged take their light from it. For a small change that barely alters the light elsewhere")
     ap.add_argument("--no-denoise", action="store_true")
@@ -1231,10 +1167,6 @@ def main(argv):
     groups, shared = make_groups(placed)
     drop_hidden_faces(groups)
     sizes = {"lm_a": args.size, "lm_b": args.size, "lm_c": args.size // 2, "lm_d": args.size}
-    if not args.no_bake:
-        for k in args.drop_unlit.split(","):
-            if k in groups and k in sizes:
-                drop_unlit_faces(groups[k], sizes[k], weld=k != "lm_d", samples=8 if args.quick else 16)
     for k, size in sizes.items():
         if k in groups:
             lightmap_uv(groups[k], size, weld=k != "lm_d")

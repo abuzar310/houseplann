@@ -163,8 +163,15 @@ export function createBaked({ scene, renderer, plan, coarse = false }) {
       const kind = notes[src.name];
       let m;
       if (kind === 'lamp') {
-        m = new THREE.MeshBasicMaterial({ color: src.emissive.clone().multiplyScalar(src.emissiveIntensity) });
-        lamps.push({ m, base: m.color.clone() });
+        // a glowing part: its own light, a little dimmer toward its outline so that a globe reads as round
+        m = new THREE.MeshStandardMaterial({ color: 0x000000, roughness: 0.35, metalness: 0,
+          emissive: src.emissive.clone().multiplyScalar(src.emissiveIntensity) });
+        m.onBeforeCompile = (shader) => {
+          shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+            totalEmissiveRadiance *= mix( 0.5, 1.0, pow( saturate( dot( normal, normalize( vViewPosition ) ) ), 0.7 ) );`);
+        };
+        m.customProgramCacheKey = () => 'baked lamp';
+        lamps.push({ m, base: m.emissive.clone() });
       } else if (kind === 'glass') {
         m = new THREE.MeshPhysicalMaterial({ color: 0xcfe3e8, roughness: 0.03, metalness: 0, transparent: true, opacity: 0.16,
           envMapIntensity: 2.2, depthWrite: false, side: THREE.DoubleSide });
@@ -284,7 +291,7 @@ export function createBaked({ scene, renderer, plan, coarse = false }) {
     renderer.toneMappingExposure = cur.exposure;
     // a glowing globe outdoors: at the daylight exposure it would turn dull brown, so it keeps some of its glow
     const glow = clamp((LOOK.inside.exposure / cur.exposure) ** 0.7, 1, 4);
-    for (const l of lamps) l.m.color.copy(l.base).multiplyScalar(glow);
+    for (const l of lamps) l.m.emissive.copy(l.base).multiplyScalar(glow);
   }
 
   const storey = (y) => (y > plan.levels.roof + 1 ? 'roof' : y > plan.levels.ff + 1 ? 'ff' : 'gf');

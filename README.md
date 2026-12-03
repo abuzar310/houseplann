@@ -58,7 +58,9 @@ blender -b --factory-startup --python-exit-code 1 -P tools/blender/export_web.py
 python3 tools/blender/pack_web.py out                                  # -> public/assets/baked/
 ```
 
-`--quick` on the Blender line runs every step in about five minutes, with coarse light: use it to test a change.
+Two options on the Blender line:
+- `--quick` runs every step in about five minutes, with coarse light: use it to test a change.
+- `--reuse OLD_OUT` takes the light of the parts that did not change from an earlier bake's folder.
 
 Limits, as of 3 Dec 2026:
 - Day only. With **Night** on, Walk shows the simple model.

@@ -15,6 +15,7 @@ import json
 import shutil
 import subprocess
 import sys
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -31,14 +32,14 @@ def encode(light, rng=None):
     return np.clip(np.rint(c), 0, 255).astype(np.uint8)
 
 
-def spread(light, valid, rounds):
+def spread(light, valid, rounds, within=None):
     """texels outside `valid` take the average of their valid neighbours, a ring per round: the gaps between the
-    pieces of a lightmap must hold the pieces' own light, or the browser's smoothing pulls darkness into every edge"""
+    pieces of a lightmap must hold the pieces' own light, or the browser's smoothing pulls darkness into every edge.
+    With `within`, only texels inside that mask are filled. Returns the picture and the mask of texels that hold
+    a value."""
     out = np.where(valid[..., None], light, 0.0).astype(np.float32)
     have = valid.copy()
     for _ in range(rounds):
-        if have.all():
-            break
         acc = np.zeros_like(out)
         n = np.zeros(have.shape, dtype=np.float32)
         for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1)):
@@ -46,13 +47,59 @@ def spread(light, valid, rounds):
             acc += np.roll(out, (dy, dx), axis=(0, 1)) * ok[..., None]
             n += ok
         got = ~have & (n > 0)
+        if within is not None:
+            got &= within
+        if not got.any():
+            break
         out[got] = acc[got] / n[got][:, None]
         have |= got
+    return out, have
+
+
+def fill(light, valid, used):
+    """The whole picture from its lit texels. A buried face (see export_web.py) can show through a hairline gap
+    between two boxes, so it must not stay black: its texels take the light of the lit part of the same piece,
+    or, where the whole piece is buried, an ordinary amount of light. Then the gaps between the pieces are filled."""
+    out, have = spread(light, valid, 48, within=used)
+    if valid.any():
+        out[used & ~have] = np.median(light[valid], axis=0)
+        have |= used
+        out, have = spread(out, have, 12)
+        out[~have] = np.median(light[valid], axis=0)
+    return out
+
+
+def trim(light, valid):
+    """The outermost ring of texels of every lit patch also covers a strip buried in the next wall, so it comes out
+    too dark by an uneven amount: a wavy dark edge in every corner of a room. Those texels take the value of the
+    texels just inside them. Patches only a texel or two wide are left alone."""
+    edge = np.zeros(valid.shape, dtype=bool)
+    for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1)):
+        edge |= ~np.roll(valid, (dy, dx), axis=(0, 1))
+    inner = valid & ~edge
+    acc = np.zeros(light.shape, dtype=np.float32)
+    n = np.zeros(valid.shape, dtype=np.float32)
+    for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1)):
+        ok = np.roll(inner, (dy, dx), axis=(0, 1))
+        acc += np.roll(light, (dy, dx), axis=(0, 1)) * ok[..., None]
+        n += ok
+    got = valid & edge & (n > 0)
+    out = light.copy()
+    out[got] = acc[got] / n[got][:, None]
+    # a single texel far darker than those around it is the same fault one step further in
+    lum = np.where(valid, out.mean(axis=2), np.nan)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)          # texels with no lit neighbour at all
+        around = np.nanmedian(np.stack([np.roll(lum, (dy, dx), axis=(0, 1)) for dy, dx in
+                                        ((0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1))]), axis=0)
+    speck = valid & np.isfinite(around) & (lum < 0.55 * around)
+    out[speck] *= (around[speck] / np.maximum(lum[speck], 1e-6))[:, None]
     return out
 
 
 def halve(light, valid):
-    """half size for phones: each texel is the average of the valid ones among its four, then the gaps are filled"""
+    """half size for phones: each texel is the average of the valid ones among its four; also returns which
+    texels got a value"""
     h, w, _ = light.shape
     v = valid.reshape(h // 2, 2, w // 2, 2).astype(np.float32)
     total = (light.reshape(h // 2, 2, w // 2, 2, 3) * v[..., None]).sum(axis=(1, 3))
@@ -60,7 +107,7 @@ def halve(light, valid):
     ok = n > 0
     out = np.zeros_like(total)
     out[ok] = total[ok] / n[ok][:, None]
-    return spread(out, ok, 6)
+    return out, ok
 
 
 def squeeze(src, dest, skip):
@@ -94,8 +141,13 @@ def main():
     for name, meta in info["lightmaps"].items():
         data = np.load(src / f"{name}.npy").astype(np.float32)
         light = data[..., :3]
-        valid = data[..., 3] > 0.5 if data.shape[2] > 3 else light.sum(axis=2) > 0
-        for suffix, a in (("", spread(light, light.sum(axis=2) > 0, 4)), ("_s", halve(light, valid))):
+        mark = data[..., 3] if data.shape[2] > 3 else (light.sum(axis=2) > 0).astype(np.float32)
+        valid, used = mark > 0.75, mark > 0.25      # lit texels; texels any face covers (older bakes: the same)
+        light = trim(light, valid)
+        h, w = valid.shape
+        small, small_valid = halve(light, valid)
+        small_used = used.reshape(h // 2, 2, w // 2, 2).any(axis=(1, 3))
+        for suffix, a in (("", fill(light, valid, used)), ("_s", fill(small, small_valid, small_used))):
             f = dest / f"{name}{suffix}.webp"
             if args.lossless:
                 Image.fromarray(encode(a)).save(f, "WEBP", lossless=True, quality=100, method=4)

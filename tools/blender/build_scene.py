@@ -2278,9 +2278,21 @@ def style_exterior(plan, M, C, A, lights):
     hedge.box(25.6, 0.05, 38.6, 43.2, 4.3, 39.9, M.hedge)
     hedge.box(48.7, 0.05, 38.6, 51.9, 4.3, 39.9, M.hedge)
     ho = hedge.finish()
-    md = ho.modifiers.new("sub", "SUBSURF")
-    md.subdivision_type = "SIMPLE"
-    md.levels = md.render_levels = 4
+    # cells of about 15 cm on every side: square enough that the displacement below cannot fold the surface over
+    # itself (long thin cells did, and a real-time renderer shows a folded cell as a hole)
+    bm = bmesh.new()
+    bm.from_mesh(ho.data)
+    for axis in range(3):
+        todo = {}
+        for e in bm.edges:
+            d = e.verts[1].co - e.verts[0].co
+            if abs(d[axis]) > 0.999 * d.length and d.length > 0.2:
+                todo.setdefault(int(round(d.length / 0.15)) - 1, []).append(e)
+        for cuts, edges in todo.items():
+            if cuts > 0:
+                bmesh.ops.subdivide_edges(bm, edges=edges, cuts=cuts, use_grid_fill=True)
+    bm.to_mesh(ho.data)
+    bm.free()
     tex = bpy.data.textures.new("hedge noise", "CLOUDS")
     tex.noise_scale = 0.12
     md = ho.modifiers.new("disp", "DISPLACE")
@@ -2338,8 +2350,9 @@ def style_exterior(plan, M, C, A, lights):
                     radius=0.01)
 
 
-def loft(name, stations, mat, C, sub=2):
-    """a smooth closed body lofted through cross-sections: stations = [(x, [(y, z), ...]), ...] (same count each)"""
+def loft(name, stations, mat, C, sub=2, bevel=0.0):
+    """a closed body lofted through cross-sections: stations = [(x, [(y, z), ...]), ...] (same count each). Smooth
+    with sub > 0; with sub = 0 and a bevel it keeps its exact size and gets rounded edges (flat panes of glass)"""
     bm = bmesh.new()
     loops = [[bm.verts.new((x, yy, zz)) for yy, zz in sec] for x, sec in stations]
     n = len(loops[0])
@@ -2355,6 +2368,14 @@ def loft(name, stations, mat, C, sub=2):
     if sub:
         md = ob.modifiers.new("smooth", "SUBSURF")
         md.levels = md.render_levels = sub
+    elif bevel > 0:
+        md = ob.modifiers.new("bevel", "BEVEL")
+        md.width = bevel
+        md.segments = 3
+        md.limit_method = "ANGLE"
+        md.angle_limit = math.radians(15)
+        md = ob.modifiers.new("wn", "WEIGHTED_NORMAL")
+        md.keep_sharp = True
     return ob
 
 
@@ -2389,15 +2410,14 @@ def car(C, M, nose, yaw=0.0):
     # glass house + roof
     def gsec(zb, zt, wb, wt):
         return [(-wb * hw, zb), (-wt * hw, zt), (wt * hw, zt), (wb * hw, zb)]
-    cab = loft("car cabin", [(1.05, gsec(1.0, 1.08, 0.86, 0.8)), (1.75, gsec(1.0, 1.58, 0.88, 0.74)),
-                             (3.55, gsec(1.0, 1.6, 0.88, 0.75)), (3.95, gsec(1.0, 1.24, 0.88, 0.8)),
-                             (4.12, gsec(0.98, 1.02, 0.88, 0.86))], M.tint, C, sub=1)
+    # (x runs from the tail, 0, to the nose, L: a steep tailgate, a long roof, a raked windscreen, then the bonnet)
+    cab = loft("car cabin", [(0.48, gsec(0.98, 1.02, 0.88, 0.86)), (0.65, gsec(1.0, 1.24, 0.88, 0.8)),
+                             (1.05, gsec(1.0, 1.6, 0.88, 0.75)), (2.85, gsec(1.0, 1.58, 0.88, 0.74)),
+                             (3.55, gsec(1.0, 1.08, 0.86, 0.8))], M.tint, C, sub=0, bevel=0.03)
     parts.append(cab)
-    roof = loft("car roof", [(1.85, gsec(1.585, 1.63, 0.74, 0.7)), (3.5, gsec(1.6, 1.645, 0.75, 0.71))], M.carPaint, C,
-                sub=1)
+    roof = loft("car roof", [(1.0, gsec(1.585, 1.645, 0.76, 0.72)), (2.9, gsec(1.565, 1.625, 0.75, 0.71))], M.carPaint, C,
+                sub=0, bevel=0.02)
     parts.append(roof)
-    for px in (2.62,):          # B-pillar
-        parts.append(rbox("pillar", (0.09, W * 0.88 + 0.01, 0.5), Vector((px, 0, 1.3)), M.black, C, bevel=0.01, segs=1))
     for wx in (0.95, 3.75):
         for yy in (-hw + 0.13, hw - 0.13):
             parts.append(cyl("tyre", 0.36, 0.25, Vector((wx, yy, 0.36)), M.tyre, C, rot=(R, 0, 0), bevel=0.05, verts=40))
@@ -2410,7 +2430,7 @@ def car(C, M, nose, yaw=0.0):
     parts.append(rbox("taillight", (0.05, W - 0.3, 0.06), Vector((0.02, 0, 0.92)), M.emit("tail", 1200, 0.8), C, bevel=0.01,
                       segs=1, smooth=False))
     for yy in (-hw - 0.05, hw + 0.05):
-        parts.append(rbox("mirror", (0.12, 0.16, 0.1), Vector((3.7, yy, 1.12)), M.carPaint, C, bevel=0.02, segs=2))
+        parts.append(rbox("mirror", (0.12, 0.16, 0.1), Vector((3.42, yy, 1.12)), M.carPaint, C, bevel=0.02, segs=2))
     piv = bpy.data.objects.new("car", None)
     piv.location = nose - Vector((L, -hw, 0)) if False else Vector((nose.x - L, nose.y + hw, nose.z))
     piv.rotation_euler = (0, 0, yaw)

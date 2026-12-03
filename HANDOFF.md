@@ -192,9 +192,19 @@ the commands; this is what a person continuing the work needs to know.
 **Things that were not obvious**
 - Cycles does not denoise what it bakes. The script calls Open Image Denoise from Blender's own library folder
   (Linux file names; elsewhere it skips the step and says so, and the bake then needs far more samples).
-- Texels with no light at all lie inside solids, where one box meets another. They and the gaps between lightmap
-  pieces are filled from their lit neighbours before and after denoising. Without this every wall joint gets a
-  dark line.
+- Thin dark lines at wall joints had two causes, both handled in `pack_web.py`:
+  - The house is built of boxes. Where the corner of one box sits part-way along the edge of the next (a lintel
+    against a full-height piece of wall), the browser leaves hairline gaps along that edge, and the box end
+    buried behind shows through. Buried faces get no light in the bake, so the gaps were black. Now buried
+    texels take the light of the lit part of their own piece, or an ordinary amount where the whole piece is
+    buried. For the same reason buried faces are kept in the model: without them the gaps would show the sky.
+  - The outermost ring of texels of each lit patch also covers a strip inside the next wall, so it came out
+    too dark by an uneven amount (a wavy dark edge in every room corner). That ring now takes the value of the
+    texels just inside it (`trim`).
+- A surface that folds over itself shows as a hole in a browser, which draws one side only. The hedges did
+  (long thin cells pushed about by a displacement); they now have cells of about 15 cm.
+- `--reuse OLD_OUT` on the export takes the light of every group whose shape and lightmap layout are unchanged
+  from an earlier bake. After a small change (the stair rail), only the changed group is baked again.
 - Light is stored as a logarithm in 8 bits per channel (0.012 to 16, in Blender's units for a white surface).
   Lossy WebP at quality 94 was compared with lossless on screenshots: no visible difference, a quarter of the size.
 - Every material becomes a plain one for glTF: flat colours stay, tiled or procedural ones are baked to one
