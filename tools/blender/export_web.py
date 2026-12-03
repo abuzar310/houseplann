@@ -46,7 +46,6 @@ import build_scene as bs  # noqa: E402
 import numpy as np  # noqa: E402
 sys.argv = _argv
 from mathutils import Matrix, Vector  # noqa: E402
-from mathutils.bvhtree import BVHTree  # noqa: E402
 
 VC_RANGE = 16.0          # per-vertex light is stored as light / VC_RANGE, clipped to 0..1
 DENSE = 1000.0           # triangles per square metre: above this an object stores its light per vertex
@@ -381,78 +380,6 @@ def make_groups(placed):
     return out, shared
 
 
-# ------------------------------------------------------------------------------------------------ hidden faces
-SEE_THROUGH = ("glass", "water", "sheer", "tint")
-
-
-def drop_hidden_faces(groups):
-    """Faces buried in another solid (a wall's foot on the slab, the ends of boxes that touch, a cabinet's back
-    against the wall) get no light and are never seen. Without them the lightmap has more room, and no black
-    piece sits next to a lit one. A face goes only if, from many points on it, every ray into the open hits the
-    inside of something."""
-    solid, polys = [], []
-    for k in ("lm_a", "lm_b", "lm_c", "lm_d", "vc"):
-        ob = groups.get(k)
-        if not ob:
-            continue
-        me = ob.data
-        clear = {i for i, sl in enumerate(ob.material_slots)
-                 if sl.material and (sl.material.name.split(".")[0] in SEE_THROUGH or is_lamp_material(sl.material))}
-        base = len(solid)
-        solid.extend(v.co.copy() for v in me.vertices)          # the groups sit at the origin (see join)
-        polys.extend([base + i for i in p.vertices] for p in me.polygons if p.material_index not in clear)
-    tree = BVHTree.FromPolygons(solid, polys, all_triangles=False, epsilon=0.0)
-    rnd = random.Random(5)
-    tilt = math.radians(75)
-    for k in ("lm_a", "lm_b", "lm_c", "lm_d"):
-        ob = groups.get(k)
-        if not ob:
-            continue
-        me = ob.data
-        bm = bmesh.new()
-        bm.from_mesh(me)
-        bm.faces.ensure_lookup_table()
-        kill = []
-        area0 = sum(f.calc_area() for f in bm.faces)
-        for f in bm.faces:
-            n = f.normal
-            if n.length < 0.5:
-                continue
-            t1 = n.orthogonal().normalized()
-            t2 = n.cross(t1)
-            dirs = [n] + [(n * math.cos(tilt) + (t1 * math.cos(a) + t2 * math.sin(a)) * math.sin(tilt)).normalized()
-                          for a in (0.4, 0.4 + math.pi / 2, 0.4 + math.pi, 0.4 + 1.5 * math.pi)]
-            c = f.calc_center_median()
-            pts = [c] + [c + (v.co - c) * 0.9 for v in f.verts]
-            for _ in range(min(60, int(f.calc_area() / 0.04))):       # big faces: a point every 20 cm or so
-                w = [rnd.random() for _ in f.verts]
-                tot = sum(w)
-                pts.append(sum((v.co * (x / tot) for v, x in zip(f.verts, w)), Vector()))
-            hidden = True
-            for p in pts:
-                o = p + n * 0.0003
-                for d in dirs:
-                    loc, hn, idx, dist = tree.ray_cast(o, d)
-                    if loc is None or hn.dot(d) <= 1e-6:
-                        hidden = False
-                        break
-                if not hidden:
-                    break
-            if hidden:
-                kill.append(f)
-        gone = sum(f.calc_area() for f in kill)
-        n_kill = len(kill)
-        if kill:
-            bmesh.ops.delete(bm, geom=kill, context="FACES")
-            loose = [v for v in bm.verts if not v.link_faces]
-            if loose:
-                bmesh.ops.delete(bm, geom=loose, context="VERTS")
-            bm.to_mesh(me)
-            me.update()
-        bm.free()
-        say(f"hidden faces {k}: {n_kill} removed, {100 * gone / max(area0, 1e-9):.0f} % of its area")
-
-
 # ------------------------------------------------------------------------------------------------ lightmap UVs
 def uv_islands(me, layer):
     """how many separate pieces the UV layout has"""
@@ -604,15 +531,23 @@ def spread(light, valid, rounds):
 
 
 def signature(me, uv=None):
-    """a short code for a mesh's shape (and one UV layout): the same code means an earlier bake still fits"""
+    """A short code for a mesh: the same code means an earlier bake still fits. Without `uv` it covers the
+    vertices in their order (light per vertex is stored in that order). With `uv` it covers where each face
+    corner sits in space and in that UV layout, in no particular order: that is all a lightmap depends on."""
     h = hashlib.sha1()
     co = np.zeros(len(me.vertices) * 3, dtype=np.float32)
     me.vertices.foreach_get("co", co)
-    h.update(np.round(co, 4).tobytes())
-    if uv:
-        a = np.zeros(len(me.loops) * 2, dtype=np.float32)
-        me.uv_layers[uv].data.foreach_get("uv", a)
-        h.update(np.round(a, 5).tobytes())
+    co = np.round(co.reshape(-1, 3), 4) + 0.0          # + 0.0: no minus zero
+    if not uv:
+        h.update(co.tobytes())
+        return h.hexdigest()[:16]
+    vi = np.zeros(len(me.loops), dtype=np.int32)
+    me.loops.foreach_get("vertex_index", vi)
+    a = np.zeros(len(me.loops) * 2, dtype=np.float32)
+    me.uv_layers[uv].data.foreach_get("uv", a)
+    rows = np.hstack([co[vi], np.round(a.reshape(-1, 2), 5) + 0.0])
+    rows = rows[np.lexsort(rows.T[::-1])]
+    h.update(np.ascontiguousarray(rows).tobytes())
     return h.hexdigest()[:16]
 
 
@@ -1165,11 +1100,12 @@ def main(argv):
 
     placed = realise_instances()
     groups, shared = make_groups(placed)
-    drop_hidden_faces(groups)
     sizes = {"lm_a": args.size, "lm_b": args.size, "lm_c": args.size // 2, "lm_d": args.size}
     for k, size in sizes.items():
         if k in groups:
             lightmap_uv(groups[k], size, weld=k != "lm_d")
+    say("layout codes: " + ", ".join(f"{k} {signature(groups[k].data, 'lm')}" for k in sizes if k in groups)
+        + (f", vc {signature(groups['vc'].data)}" if "vc" in groups else ""))
 
     info = dict(hour=args.hour, vc_range=VC_RANGE, lightmaps={}, shared=sorted({o.name for o in shared}),
                 sun=dict(direction=[d.y, d.z, d.x], altitude=math.degrees(alt)))   # plan axes: north, up, east
