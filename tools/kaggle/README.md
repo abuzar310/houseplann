@@ -47,6 +47,13 @@ The film as it stands (10 shots, 42 s, 936 frames) is small for a rented card. E
 | **all, with margin** | **about 2-3 h: about $1, ₹80-120** |
 
 Where to rent (prices from the sites' own pages, early Dec 2026; check before paying):
+- **Lightning AI (lightning.ai), free tier — recommended, pay nothing.** A new account gets up to $30 of credits
+  (5 on sign-up, 25 more when you add a card; nothing charged from your card unless you ask for more credits).
+  Rendering is allowed. The H100 at $5.45 an hour is the fastest card they have for this scene: estimated 1-1.5 h
+  for the four stills and the whole film, so about $8 of the $30. The H100 has a 4-hour cap per session, which is
+  well above what the job needs. The L40S at $2.97 an hour has no session cap and is almost as fast (about 2 h).
+  Note: Lightning AI's terms forbid a second free account to get the credits again, and they can ban both; if you
+  run out, add a few dollars of credits to the same account, or switch to Vast.ai.
 - **Vast.ai**: RTX 4090 from about $0.20-0.40 an hour; pays by card in dollars (an Indian card with international
   payments on). It asks for a first top-up of a few dollars; what is not spent stays in the account. Pick an offer
   with an RTX 3090/4090, at least 50 GB disk, and the PyTorch or plain Ubuntu (CUDA) template.
