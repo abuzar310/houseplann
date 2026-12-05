@@ -34,6 +34,40 @@ bash tools/kaggle/run.sh all film
 Results are in `kaggle-out/`: `report.txt` (the card, times, a line per step), `stills.zip` (the four pictures),
 `film.mp4` and `film_sheet.jpg` (one frame per shot), and `out/logs` (a log per Blender run).
 
+## On a budget of a few hundred rupees (5 Dec 2026)
+
+The film as it stands (10 shots, 42 s, 936 frames) is small for a rented card. Estimates from the CPU times in
+`HANDOFF.md` section 5 (an RTX 4090 is roughly 100x this cloud machine's processor); not yet measured on a card:
+
+| Step | RTX 4090 |
+|---|---|
+| setup: Blender, models, first card test | 20-30 min |
+| the four stills, 1920x1080, 128-192 samples | about 5-10 min |
+| the film, 1920x1080, 32 samples + denoiser | about 30-60 min |
+| **all, with margin** | **about 2-3 h: about $1, ₹80-120** |
+
+Where to rent (prices from the sites' own pages, early Dec 2026; check before paying):
+- **Vast.ai**: RTX 4090 from about $0.20-0.40 an hour; pays by card in dollars (an Indian card with international
+  payments on). It asks for a first top-up of a few dollars; what is not spent stays in the account. Pick an offer
+  with an RTX 3090/4090, at least 50 GB disk, and the PyTorch or plain Ubuntu (CUDA) template.
+- **Jarvislabs (India, jarvislabs.ai/in)**: bills in rupees, per second, ₹500 to start. L4 about ₹41 an hour
+  (slower than a 4090: plan 3-4 h, still about ₹150), RTX Pro 6000 spot about ₹109 an hour (faster than a 4090).
+  A spot machine can be stopped by the site: run the same command again and it continues from the frames on disk.
+
+Then, in the machine's terminal (Jupyter > Terminal, or SSH):
+
+```bash
+git clone --depth 1 -b claude/ecstatic-carson-7htc45 https://github.com/abuzar310/houseplann && cd houseplann
+FILM_HOURS=3 bash tools/kaggle/run.sh setup test stills film
+```
+
+- `test` stops at once if the card does not work, so a bad machine costs only a few minutes: rent another.
+- `FILM_HOURS=3` makes the film stop 3 h after the start and join what it has, as a cap on the bill.
+- Download `kaggle-out/film.mp4`, `kaggle-out/stills.zip` and `kaggle-out/report.txt` (Jupyter's file browser,
+  or `scp`). Then **destroy/delete the machine** on the site: a stopped machine can still charge for its disk.
+- Higher quality if the first run was quick: delete `kaggle-out/out/film` (frames already on disk are skipped, not
+  rendered again), then `FILM_SAMPLES=96 FILM_HOURS=3 bash tools/kaggle/run.sh film`.
+
 ## Steps and settings
 
 `run.sh setup | test | stills | speed | film | all` (`all` = setup, test, stills, speed). Several steps run in order.

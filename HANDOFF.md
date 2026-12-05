@@ -70,7 +70,7 @@ c483216 (pillows, corner teak unit, wardrobe grain).
 
 **Free cloud GPUs (2 Dec 2026): both closed.** The owner could not get a free Colab GPU. Kaggle's free GPUs cancel
 Blender within two minutes, and its staff say rendering is not allowed there (`tools/kaggle/README.md`), so do not use
-Kaggle. What is left: a rented card (about $0.30–0.40 an hour for an RTX 4090, a few dollars for the film), a
+Kaggle. The cheapest route, a few hundred rupees, is in `tools/kaggle/README.md` ("On a budget"). What is left: a rented card (about $0.30–0.40 an hour for an RTX 4090, a few dollars for the film), a
 friend's PC with an RTX card, or this cloud machine's processor (slow, 720p). `tools/kaggle/run.sh` does steps 1–5
 below by itself on any Linux machine and also renders the film.
 
