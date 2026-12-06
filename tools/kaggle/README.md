@@ -75,6 +75,27 @@ FILM_HOURS=3 bash tools/kaggle/run.sh setup test stills film
 - Higher quality if the first run was quick: delete `kaggle-out/out/film` (frames already on disk are skipped, not
   rendered again), then `FILM_SAMPLES=96 FILM_HOURS=3 bash tools/kaggle/run.sh film`.
 
+## On Windows, no restart, no admin (6 Dec 2026)
+
+`run.ps1` is a PowerShell version of `run.sh` and does the same steps on a Windows PC with an NVIDIA RTX card.
+No WSL, no restart, no admin: it downloads Blender's portable zip and the Poly Haven models into
+`%LOCALAPPDATA%\house-cache`, then renders into `.\kaggle-out\`. Needs an up-to-date NVIDIA Game Ready driver.
+
+1. Install **Git for Windows** from git-scm.com (default options, Next through). Or download the repo as a ZIP:
+   https://github.com/abuzar310/houseplann/archive/refs/heads/claude/ecstatic-carson-7htc45.zip and extract.
+2. Open **Command Prompt** (press Win, type `cmd`, Enter). No admin needed.
+3. Paste:
+   ```
+   cd %USERPROFILE%
+   git clone --depth 1 -b claude/ecstatic-carson-7htc45 https://github.com/abuzar310/houseplann
+   cd houseplann
+   powershell -ExecutionPolicy Bypass -File tools\kaggleun.ps1 setup test stills film
+   ```
+4. When done, the files are in `%USERPROFILE%\houseplann\kaggle-out\`:
+   `film.mp4`, `stills.zip`, `report.txt`, and `out\logs\` (a log per Blender run).
+
+Expected times on an RTX 3090 (24 GB), not yet measured: setup 10-15 min, 4 stills 4-8 min, the film about 60-90 min.
+
 ## Steps and settings
 
 `run.sh setup | test | stills | speed | film | all` (`all` = setup, test, stills, speed). Several steps run in order.
