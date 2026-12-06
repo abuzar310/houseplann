@@ -9,7 +9,7 @@
 # HOUSE_SPEED_RES, HOUSE_SPEED_SAMPLES, HOUSE_CACHE, BLENDER_SERIES, FILM_RES, FILM_SAMPLES, FILM_STEPS,
 # FILM_HOURS, FILM_ARGS.
 
-$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Continue'   # native tools write to stderr; exit codes are checked by hand
 $ProgressPreference = 'SilentlyContinue'   # much faster Invoke-WebRequest downloads
 
 $REPO = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -31,9 +31,12 @@ function BlenderExe { Join-Path $BL 'blender.exe' }
 function BlenderPy  { Join-Path $BL "$SERIES\python\bin\python.exe" }
 function Device { if (Test-Path "$CACHE\device") { Get-Content "$CACHE\device" } elseif ($env:HOUSE_DEVICE) { $env:HOUSE_DEVICE } else { 'OPTIX' } }
 
-function Run-Blender([string]$log, [string[]]$args) {
+function Run-Blender([string]$log, [string[]]$bargs) {
     # Blender is background, python-exit-code 1 so a Python error ends the process with 1.
-    $p = Start-Process -FilePath (BlenderExe) -ArgumentList (@('-b','--factory-startup','--python-exit-code','1') + $args) `
+    # Quote each argument: paths under the user folder can contain spaces.
+    $all = @('-b','--factory-startup','--python-exit-code','1') + $bargs
+    $argStr = ($all | ForEach-Object { if ("$_" -match '[\s"]') { '"' + ("$_" -replace '"','\"') + '"' } else { "$_" } }) -join ' '
+    $p = Start-Process -FilePath (BlenderExe) -ArgumentList $argStr `
         -NoNewWindow -PassThru -Wait -RedirectStandardOutput $log -RedirectStandardError "$log.err"
     if (Test-Path "$log.err") { Get-Content "$log.err" | Add-Content -Path $log; Remove-Item "$log.err" -Force }
     return $p.ExitCode
@@ -206,9 +209,9 @@ function Join-Film {
     & $vpy (Join-Path $REPO 'tools\film_music.py') $musicPath --bars $bars --lift 999 --swell $swell *>&1 | Tee-Object (Join-Path $LOGS 'music.log') | Out-Null
     if (Test-Path $musicPath) { $music = $musicPath } else { Say "no music (see out\logs\music.log)" }
 
-    $args = @((Join-Path $REPO 'tools\blender\film_assemble.py'),$out,(Join-Path $WORK 'film.mp4'),'--sheet',(Join-Path $WORK 'film_sheet.jpg'))
-    if ($music) { $args += @('--music',$music) }
-    & $vpy @args 2>&1 | Tee-Object (Join-Path $LOGS 'assemble.log') | Out-Null
+    $aargs = @((Join-Path $REPO 'tools\blender\film_assemble.py'),$out,(Join-Path $WORK 'film.mp4'),'--sheet',(Join-Path $WORK 'film_sheet.jpg'))
+    if ($music) { $aargs += @('--music',$music) }
+    & $vpy @aargs 2>&1 | Tee-Object (Join-Path $LOGS 'assemble.log') | Out-Null
     $line = (Select-String -Path (Join-Path $LOGS 'assemble.log') -Pattern '^FILM' -List).Line
     if ($line) { Say $line } else { Say 'joining the film FAILED. Last lines:'; Get-Content (Join-Path $LOGS 'assemble.log') -Tail 6 | ForEach-Object { Say $_ } }
 }
@@ -229,10 +232,10 @@ function Film {
             if ((Get-Date).Subtract($RUN_START).TotalHours -ge $hours) { break }
             $log = Join-Path $LOGS "film-$shot.log"
             Write-Host "== film: $shot, every $step frame(s) ..."
-            $args = @((Join-Path $REPO 'tools\blender\film.py'),'--','--shot',$shot,'--extra',$ASSETS,
+            $fargs = @((Join-Path $REPO 'tools\blender\film.py'),'--','--shot',$shot,'--extra',$ASSETS,
                 '--out',$out,'--res',$res,'--samples',$spp,'--device',$dev,'--step',$step,'--deadline',$deadline)
-            if ($env:FILM_ARGS) { $args += $env:FILM_ARGS.Split(' ') }
-            $code = Run-Blender $log $args
+            if ($env:FILM_ARGS) { $fargs += $env:FILM_ARGS.Split(' ') }
+            $code = Run-Blender $log $fargs
             if ($code -ne 0) {
                 Say "film: $shot FAILED (pass $step). Last lines of out\logs\film-$shot.log:"
                 Get-Content $log -Tail 6 | ForEach-Object { Say $_ }
@@ -245,8 +248,8 @@ function Film {
     Join-Film
 }
 
-if ($args.Count -eq 0) { $args = @('all','film') }
-foreach ($step in $args) {
+$todo = if ($args.Count -eq 0) { @('all','film') } else { $args }
+foreach ($step in $todo) {
     switch ($step) {
         'setup'  { Setup }
         'test'   { GpuTest }
@@ -258,4 +261,4 @@ foreach ($step in $args) {
         default  { Write-Host "usage: run.ps1 [setup|test|stills|speed|film|join|all ...]"; exit 2 }
     }
 }
-Say ("finished '{0}'. Files are in {1}: report.txt, stills.zip, film.mp4, out\" -f ($args -join ' '), $WORK)
+Say ("finished '{0}'. Files are in {1}: report.txt, stills.zip, film.mp4, out\" -f ($todo -join ' '), $WORK)
