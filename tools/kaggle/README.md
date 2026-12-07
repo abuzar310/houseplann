@@ -89,7 +89,7 @@ No WSL, no restart, no admin: it downloads Blender's portable zip and the Poly H
    cd %USERPROFILE%
    git clone --depth 1 -b claude/ecstatic-carson-7htc45 https://github.com/abuzar310/houseplann
    cd houseplann
-   powershell -ExecutionPolicy Bypass -File tools\kaggleun.ps1 setup test stills film
+   powershell -ExecutionPolicy Bypass -File tools\kaggle\run.ps1 setup test stills film
    ```
 4. When done, the files are in `%USERPROFILE%\houseplann\kaggle-out\`:
    `film.mp4`, `stills.zip`, `report.txt`, and `out\logs\` (a log per Blender run).
