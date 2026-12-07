@@ -87,6 +87,17 @@ body.freelook #wcross { display: block; }
   .lbl b { font-size: 10px; }
 }
 
+/* the film player */
+#filmbox { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; background: rgba(20, 16, 12, 0.82); }
+#filmbox[hidden] { display: none; }
+#filmin { width: min(1100px, calc(100vw - 24px)); }
+#filmvid { display: block; width: 100%; max-height: calc(100vh - 90px); aspect-ratio: 16 / 9; background: #000; border-radius: 10px; }
+#filmrow { display: flex; align-items: center; gap: 12px; margin-top: 10px; color: #f3ede4; font-size: 13px; }
+#filmrow span { flex: 1; }
+#filmrow a { color: #f3ede4; }
+#filmrow button { border: 0; background: var(--accent); color: var(--accent-ink); padding: 8px 14px; border-radius: 8px; font: inherit;
+  font-size: 13px; cursor: pointer; }
+
 body.film #title, body.film #bar, body.film #info, body.film #walkhud, body.film #labels { display: none !important; }
 
 /* the detailed model is still coming down */

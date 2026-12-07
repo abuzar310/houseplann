@@ -301,6 +301,19 @@ document.getElementById('bar').addEventListener('click', (e) => {
   }
 });
 
+// the film: a player over the model; closing it stops the sound
+{
+  const box = document.getElementById('filmbox'), vid = document.getElementById('filmvid');
+  const show = (on) => {
+    box.hidden = !on;
+    if (on) vid.play().catch(() => {}); else vid.pause();
+  };
+  document.getElementById('filmbtn').addEventListener('click', () => show(true));
+  document.getElementById('filmclose').addEventListener('click', () => show(false));
+  box.addEventListener('click', (e) => { if (e.target === box) show(false); });
+  addEventListener('keydown', (e) => { if (e.key === 'Escape' && !box.hidden) show(false); });
+}
+
 // click a floor to see the room's size
 const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
 const info = document.getElementById('info');

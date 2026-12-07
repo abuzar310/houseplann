@@ -166,7 +166,10 @@ the longer end. The scene used about 2 GB of memory on the CPU, so it should fit
 - This repo is **public**. Never commit:
   - the architect's PDFs (they carry a "not to be copied" note);
   - the reference videos or frames from them;
-  - the finished film.
+  - the finished film. Since 7 Dec 2026 the owner wants it on the website: a 17 MB web copy is a file on the
+    Releases page (tag `film-first-cut`), and the **Film** button on the site plays it from there. A new cut is
+    uploaded to a release, never committed. GitHub serves it as a download type; it plays in Chrome, and was not
+    tried in Safari (the player has a Download link beside it).
 - Everything not on the drawings is a design suggestion: furniture, finishes, lights, trees, the car. It is listed
   in `DESIGN_NOTES` at the end of `build_scene.py`. Room sizes and levels come only from `public/plan.json`.
 - All models and textures are Poly Haven CC0 (`public/assets/CREDITS.md`, `tools/blender/fetch_assets.py`). The

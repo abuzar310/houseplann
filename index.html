@@ -31,8 +31,24 @@
       <button data-toggle="night">Night</button>
       <button data-toggle="hq" title="Soft shadows in corners: nicer, but slower on a phone">HD</button>
     </div>
+    <div class="grp">
+      <button id="filmbtn" title="A 42-second film of the house, rendered in Blender">▶ Film</button>
+    </div>
   </nav>
   <div id="info" hidden></div>
+  <!-- the film is a file on the repo's Releases page, not in the repo (HANDOFF section 7) -->
+  <div id="filmbox" hidden>
+    <div id="filmin">
+      <video id="filmvid" controls playsinline preload="none" poster="./assets/film-poster.jpg">
+        <source src="https://github.com/abuzar310/houseplann/releases/download/film-first-cut/afsar-residence-film.mp4" type="video/mp4" />
+      </video>
+      <div id="filmrow">
+        <span>The house on film · first cut · 42 s</span>
+        <a href="https://github.com/abuzar310/houseplann/releases/download/film-first-cut/afsar-residence-film.mp4">Download</a>
+        <button id="filmclose">Close</button>
+      </div>
+    </div>
+  </div>
   <div id="walkhud" hidden>
     <div id="wtop">
       <button id="wexit" title="Back to the 3D model">← Exit walk</button>
