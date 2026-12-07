@@ -263,5 +263,14 @@ The owner's words: "it loads but walking is slow on my pc and add proper like mi
   browser here this took the living room from about 1 to about 3 frames a second at 1280 × 720.
 - **Not done:** fewer triangles or cheaper materials for slow chips. Timing in the software browser says little
   about a real chip, so wait for the owner's readout (the **P** key) before doing more.
+- **First run on a real graphics card (7 Dec 2026, RTX 3080 Ti, Chrome-based browser, 1280 × 720):** Walk drew
+  **106 frames a second at 100 % sharpness**, in the living room and at the front (about 230 batches, 495 000
+  triangles; one frame takes under 1 ms to draw). So on a real card Walk is not slow; the owner's readout (**P**)
+  is still needed for their own computer. Set beside the film's four views from the same camera positions, the
+  living room, dining + kitchen and master bedroom match the film closely. The front was washed out for one
+  reason, now fixed in `src/baked.js`: a jump from a room straight to the road kept the room's exposure, because
+  the road is in no room. A place beyond the plot now takes the front yard's daylight settings.
+- **Seen on that run, not fixed:** black strips across the first-floor corridor floor at two openings (toward the
+  family lounge); the film's front is at 7:15 solar with a warmer, lower sun than the bake's 8:00.
 - **Seen while testing:** with the mouse you can now look nearly straight up. A few hairlines one pixel wide show
   at wall and ceiling joints (the sky behind a joint between two boxes that only touch).

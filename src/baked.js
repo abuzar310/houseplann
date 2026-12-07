@@ -295,6 +295,12 @@ export function createBaked({ scene, renderer, plan, coarse = false }) {
   }
 
   const storey = (y) => (y > plan.levels.roof + 1 ? 'roof' : y > plan.levels.ff + 1 ? 'ff' : 'gf');
+  // the rectangle around every ground-floor room and yard: the plot
+  const plot = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const r of plan.floors.gf.rooms) for (const [x, z] of r.poly) {
+    plot[0] = Math.min(plot[0], x); plot[1] = Math.min(plot[1], z); plot[2] = Math.max(plot[2], x); plot[3] = Math.max(plot[3], z);
+  }
+  const onPlot = (p) => p.x > plot[0] - 1 && p.x < plot[2] + 1 && p.z > plot[1] - 1 && p.z < plot[3] + 1;
   // the camera settings for a place; between rooms (on the stair, in a doorway) the last room's stay
   function lookAt(pos) {
     const k = storey(pos.y);
@@ -303,7 +309,9 @@ export function createBaked({ scene, renderer, plan, coarse = false }) {
       return pos.x > s[0] && pos.x < s[2] && pos.z > s[1] && pos.z < s[3] ? LOOK.inside : LOOK.outside;
     }
     const room = plan.floors[k].rooms.find((r) => pointInPoly(pos.x, pos.z, r.poly));
-    if (!room) return want;
+    // no room: in a doorway or on the stair the last room's settings stay; beyond the plot (the road) it is open
+    // daylight, wherever you came from (a jump from a room to the road used to keep the room's exposure: all white)
+    if (!room) return onPlot(pos) ? want : roomLook.gf.get('Front yard') || LOOK.outside;
     return roomLook[k].get(room.name) || (OUTSIDE.test(room.name) ? LOOK.outside : LOOK.inside);
   }
 
