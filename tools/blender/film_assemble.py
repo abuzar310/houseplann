@@ -101,7 +101,13 @@ def main():
                 title_a = clamp((t - 0.5) / 0.8) * clamp((4.5 - t) / 0.6)
             dst = tmp / f"{k:05d}.png"
             if gain >= 0.999 and title_a <= 0.001:
-                dst.symlink_to(path.resolve())
+                try:
+                    dst.symlink_to(path.resolve())
+                except OSError:      # Windows: a symlink needs a privilege ordinary users do not have
+                    try:
+                        os.link(path.resolve(), dst)          # same drive: a hard link, no copy
+                    except OSError:
+                        shutil.copyfile(path, dst)
                 continue
             im = Image.open(path).convert("RGB")
             if title_a > 0.001:

@@ -94,7 +94,33 @@ No WSL, no restart, no admin: it downloads Blender's portable zip and the Poly H
 4. When done, the files are in `%USERPROFILE%\houseplann\kaggle-out\`:
    `film.mp4`, `stills.zip`, `report.txt`, and `out\logs\` (a log per Blender run).
 
-Expected times on an RTX 3090 (24 GB), not yet measured: setup 10-15 min, 4 stills 4-8 min, the film about 60-90 min.
+**Measured on 7 Dec 2026** on a friend's PC: RTX 3080 Ti (12 GB, driver 616.64), i9-13900K, Windows 11, OptiX.
+(The card was expected to be an RTX 3090; the scene used about 1.2 GB of the card's memory.)
+
+| Step | Time |
+|---|---|
+| setup: Blender 5.2.5 (zip), shapely, Poly Haven models | 1 min 45 s |
+| test: 480x270, 16 samples | 14 s (the picture itself 4.4 s) |
+| 4 stills, 1920x1080, 128-192 samples | 1 min 44 s in all: 12-16 s a picture, plus 4-13 s to build the scene |
+| film, 936 frames, 1920x1080, 32 samples + denoiser | 4.2-5.1 s a frame: about 70 min of rendering, 80-90 min in one go |
+| check for broken frames, music, join to film.mp4 | about 1 min |
+
+The film here took three runs (about 100 min in all): the PC crashed once and Blender crashed on several shots. No frame was broken
+(`film_check.py`: 936 frames, 0 broken) and no frame was rendered twice.
+
+What went wrong on that PC, and what `run.ps1` now does about it:
+- **Blender did not start** ("side-by-side configuration is incorrect"). The script was started from the Claude
+  desktop app, a packaged (Microsoft Store style) app: Windows redirects what such an app writes under
+  `%LOCALAPPDATA%` into the app's own folder, and Blender then cannot find its runtime folders. `setup` notices and
+  moves the cache to `%USERPROFILE%\house-cache`. From a plain Command Prompt the cache stays in `%LOCALAPPDATA%`.
+- **The PC went to sleep** after 20 idle minutes, mid-render (and crashed doing so). The script now asks Windows to
+  stay awake while it runs. No setting is changed.
+- **Blender crashed at the start of a shot**, about one start in four (access violation in OpenColorIO at the first
+  frame's save, once an illegal instruction). The script starts the shot again, up to four times.
+- **The joined film had damaged frames**, a different number on each run, though every frame on disk was good.
+  That PC's processor gives wrong results on its fast cores. `HOUSE_CPUS=FFFF0000` (only the 16 efficiency cores of
+  an i9-13900K) gave no errors and the same film twice. `join` now warns when ffmpeg reports read errors.
+  On a healthy PC none of this is needed.
 
 ## Steps and settings
 

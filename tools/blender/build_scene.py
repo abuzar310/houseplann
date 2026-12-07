@@ -2715,6 +2715,11 @@ def build(args):
     return plan, M
 
 
+def _load():
+    """The machine's load average, for render_times.txt; Windows has none, so 0 there."""
+    return os.getloadavg()[0] if hasattr(os, "getloadavg") else 0.0
+
+
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("--plan", default=str(ROOT / "public/plan.json"))
@@ -2766,7 +2771,7 @@ def main(argv):
     bpy.context.scene.render.filepath = str(path)
     if args.blend:
         bpy.ops.wm.save_as_mainfile(filepath=str(Path(args.blend).resolve()), compress=True)
-    load0 = os.getloadavg()[0]
+    load0 = _load()
     t = time.time()
     bpy.ops.render.render(write_still=True)
     dt = time.time() - t
@@ -2780,7 +2785,7 @@ def main(argv):
         ims.color_depth = "8"
     vignette(path)
     print(f"RENDERED {path} in {dt:.1f} s ({res[0]}x{res[1]}, {args.samples} spp max)")
-    load1 = os.getloadavg()[0]
+    load1 = _load()
     with open(out / "render_times.txt", "a") as f:
         f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}\t{path.name}\t{res[0]}x{res[1]}\t{args.samples} spp max"
                 f"\tadaptive {bpy.context.scene.cycles.adaptive_threshold}\tguiding {bpy.context.scene.cycles.use_guiding}"
